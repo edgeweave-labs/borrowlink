@@ -415,6 +415,43 @@ Response head（status 200、headers `Content-Type: text/plain`）：
 74 65 78 74 2f 70 6c 61 69 6e               "Content-Type: text/plain"
 ~~~
 
+### 9.2 Golden vectors: a body, a refusal, a whole exchange
+
+Same rules as 9.1: examples of the definitions above, taken from `tests/host/test_http.c` and `tests/host/test_http_client.c`.
+
+A POST with a body. The head is the request head of 9.1 with method 02, url `http://example.com/a`, headers
+`Content-Type: text/plain` (24 bytes, `00 18`), and the two body bytes `hi` follow the headers directly:
+
+~~~text
+02 00 14 00 18
+68 74 74 70 3a 2f 2f 65 78 61 6d 70 6c 65 2e 63 6f 6d 2f 61    url
+43 6f 6e 74 65 6e 74 2d 54 79 70 65 3a 20 74 65 78 74 2f 70 6c 61 69 6e    headers
+68 69                                                          body "hi"
+~~~
+
+A 404 is a response, not a failure (status 404, headers `Content-Length: 2`, body `no`):
+
+~~~text
+01 94 00 11
+43 6f 6e 74 65 6e 74 2d 4c 65 6e 67 74 68 3a 20 32            headers
+6e 6f                                                          body "no"
+~~~
+
+A whole GET over a GATT link, as the four frames that cross it (frame = seq 2 bytes, opcode 1 byte, payload; both sides
+announce `max_rx_payload` 0x0200; xid 0x1234; the initiator's node_id is 0x0102030405060708 and the responder's is
+0x1112131415161718). The request is the 9.1 request head, the response is the 9.1 response head followed by the body `ok`:
+
+~~~text
+Control   initiator -> responder   00 00 10  01 01 00 1234 0102030405060708 0200      HELLO, profile 01 (HTTP)
+Control   responder -> initiator   00 00 11  01 00 1234 1112131415161718 0200         ACCEPT
+Reliable  initiator -> responder   00 01 03  <request head of 9.1>                    DATA_END_MESSAGE_STREAM
+Reliable  responder -> initiator   00 01 03  00 c8 00 18 <headers of 9.1> 6f 6b       DATA_END_MESSAGE_STREAM
+~~~
+
+Both directions are closed by their last frame (opcode 03 is DATA_END_MESSAGE plus DATA_END_STREAM), so the session is
+complete when the response has arrived: no extra frame, no RESET. A request or response may of course be cut into more DATA
+frames; the receiver streams the head and the body (`bl_http_rx` in `include/borrowlink/http.h`) whatever the cut.
+
 ---
 
 ## 10. Opaque stream profile

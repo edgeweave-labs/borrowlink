@@ -365,3 +365,143 @@ bl_result bl_http_body_add(size_t *total, size_t chunk,
     *total += chunk;
     return BL_OK;
 }
+
+/* ---- streaming receive ------------------------------------------------- */
+
+bl_result bl_http_rx_init(bl_http_rx *rx, int is_request, uint8_t *head,
+                          size_t head_cap, const bl_http_limits *lim)
+{
+    size_t largest;
+
+    if (rx == NULL || head == NULL || lim == NULL) {
+        return BL_ERROR_ARGUMENT;
+    }
+    /* the head is never larger than its 16-bit fields allow, whatever the limits say */
+    largest = is_request
+                  ? BORROWLINK_HTTP_REQUEST_FIXED_SIZE +
+                        (lim->max_url < BORROWLINK_HTTP_FIELD_MAX ? lim->max_url : BORROWLINK_HTTP_FIELD_MAX) +
+                        (lim->max_headers < BORROWLINK_HTTP_FIELD_MAX ? lim->max_headers : BORROWLINK_HTTP_FIELD_MAX)
+                  : BORROWLINK_HTTP_RESPONSE_FIXED_SIZE +
+                        (lim->max_headers < BORROWLINK_HTTP_FIELD_MAX ? lim->max_headers : BORROWLINK_HTTP_FIELD_MAX);
+    if (head_cap < largest) {
+        return BL_ERROR_BUFFER_TOO_SMALL;
+    }
+    memset(rx, 0, sizeof(*rx));
+    rx->head = head;
+    rx->head_cap = head_cap;
+    rx->lim = *lim;
+    rx->is_request = is_request ? 1u : 0u;
+    return BL_OK;
+}
+
+static bl_result bl_http_rx_fail(bl_http_rx *rx, bl_result result)
+{
+    rx->failed = 1u;
+    return result;
+}
+
+/* Collects head bytes; returns once the head is complete, `input` is used up, or an error. */
+static bl_result bl_http_rx_collect(bl_http_rx *rx, const uint8_t *input,
+                                    size_t input_size, size_t *used)
+{
+    const size_t fixed = rx->is_request ? BORROWLINK_HTTP_REQUEST_FIXED_SIZE
+                                        : BORROWLINK_HTTP_RESPONSE_FIXED_SIZE;
+    size_t take;
+    bl_result result;
+
+    *used = 0u;
+    if (rx->need == 0u) {
+        take = fixed - rx->have;
+        if (take > input_size) {
+            take = input_size;
+        }
+        memcpy(rx->head + rx->have, input, take);
+        rx->have += take;
+        *used = take;
+        if (rx->have < fixed) {
+            return BL_OK;
+        }
+        /* the lengths are known: refuse an oversized head before buffering any of it */
+        result = rx->is_request
+                     ? bl_http_request_head_size(rx->head, rx->have, &rx->need, &rx->lim)
+                     : bl_http_response_head_size(rx->head, rx->have, &rx->need, &rx->lim);
+        if (result != BL_OK) {
+            return result;
+        }
+        if (rx->need > rx->head_cap) {
+            return BL_ERROR_LIMIT_EXCEEDED;
+        }
+    }
+    take = rx->need - rx->have;
+    if (take > input_size - *used) {
+        take = input_size - *used;
+    }
+    memcpy(rx->head + rx->have, input + *used, take);
+    rx->have += take;
+    *used += take;
+    return BL_OK;
+}
+
+bl_result bl_http_rx_feed(bl_http_rx *rx, const uint8_t *input,
+                          size_t input_size, int end_stream, size_t *consumed,
+                          bl_http_event *event)
+{
+    size_t used = 0u;
+    bl_result result;
+
+    if (consumed != NULL) {
+        *consumed = 0u;
+    }
+    if (event != NULL) {
+        memset(event, 0, sizeof(*event));
+    }
+    if (rx == NULL || consumed == NULL || event == NULL ||
+        (input == NULL && input_size != 0u)) {
+        return BL_ERROR_ARGUMENT;
+    }
+    if (rx->failed || rx->ended) {
+        return BL_ERROR_STATE;
+    }
+    if (!rx->head_done) {
+        result = bl_http_rx_collect(rx, input, input_size, &used);
+        if (result != BL_OK) {
+            return bl_http_rx_fail(rx, result);
+        }
+        *consumed = used;
+        if (rx->need == 0u || rx->have < rx->need) {
+            /* the head is not complete: only the end of the stream can still say something */
+            if (used == input_size && end_stream) {
+                return bl_http_rx_fail(rx, BL_ERROR_MALFORMED);
+            }
+            return BL_OK;               /* BL_HTTP_EV_NONE: need more bytes */
+        }
+        rx->head_done = 1u;
+        event->kind = BL_HTTP_EV_HEAD;
+        if (rx->is_request) {
+            result = bl_http_decode_request(rx->head, rx->have, &event->request, &rx->lim);
+        } else {
+            result = bl_http_decode_response(rx->head, rx->have, &event->response, &rx->lim);
+        }
+        if (result != BL_OK) {
+            event->kind = BL_HTTP_EV_NONE;
+            return bl_http_rx_fail(rx, result);
+        }
+        return BL_OK;
+    }
+    if (input_size != 0u) {
+        result = bl_http_body_add(&rx->body_total, input_size, &rx->lim);
+        if (result != BL_OK) {
+            return bl_http_rx_fail(rx, result);
+        }
+        *consumed = input_size;
+        event->kind = BL_HTTP_EV_BODY;
+        event->data = input;
+        event->size = input_size;
+        return BL_OK;
+    }
+    if (end_stream) {
+        rx->ended = 1u;
+        event->kind = BL_HTTP_EV_END;
+    }
+    return BL_OK;
+}

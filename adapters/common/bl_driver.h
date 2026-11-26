@@ -10,7 +10,9 @@
  * the in-memory fake adapter in tests/ all plug into the same driver.
  *
  * Not part of the core: it lives under adapters/ and may be replaced by a
- * platform's own event loop.  Profile: Message, RELIABLE, stream binding.
+ * platform's own event loop.  RELIABLE, stream binding.  Profile: Message by
+ * default; any other profile (HTTP: adapters/common/bl_http_client.h) sets
+ * ops.on_data and receives the DATA payloads itself.
  */
 
 #include <borrowlink/binding.h>
@@ -27,6 +29,14 @@ typedef struct {
     /* Optional (may be NULL). */
     void (*on_open)(void *ctx, const bl_action *open);
     void (*on_msg)(void *ctx, const bl_msg_event *event);
+    /* Optional.  A profile other than Message: when set, the DATA payloads of
+     * the session go here (in arrival order, any fragmentation) and the Message
+     * parser is not used.  `end_message` and `end_stream` are the opcode's
+     * flags; a profile that cares about neither (HTTP) ignores end_message.
+     * Return 0, or a BORROWLINK_RESET_* reason: the driver then ends the
+     * session with that RESET once the current action is done. */
+    uint8_t (*on_data)(void *ctx, const uint8_t *data, size_t size,
+                       int end_message, int end_stream);
     void (*on_status)(void *ctx, const uint8_t *data, size_t size);
     /* SESSION_RESET, SET_LINK_IDLE or DISCONNECT; the driver is then idle. */
     void (*on_end)(void *ctx, const bl_action *end);

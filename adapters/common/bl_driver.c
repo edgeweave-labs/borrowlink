@@ -46,6 +46,15 @@ static void bl_driver_deliver(bl_driver *d, const bl_action *act)
     size_t used;
     bl_result r;
 
+    if (d->ops.on_data != NULL) {
+        uint8_t reason = d->ops.on_data(d->ctx, act->data, act->size,
+                                        act->end_message, act->end_stream);
+
+        if (reason != 0u) {
+            d->deferred_reset = reason;
+        }
+        return;
+    }
     for (;;) {
         r = bl_msg_parser_feed(&d->parser, p, left, act->end_message, &used,
                                &ev);

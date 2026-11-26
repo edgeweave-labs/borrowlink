@@ -10,6 +10,7 @@
 #include <borrowlink/message.h>
 #include <borrowlink/session.h>
 #include <bl_driver.h>
+#include <bl_http_client.h>
 
 int main()
 {
@@ -61,5 +62,14 @@ int main()
     assert(hlen == BORROWLINK_HTTP_REQUEST_FIXED_SIZE + 9);
     bl_driver driver;
     (void)driver;
+    uint8_t hhead[256];
+    bl_http_rx hrx;
+    bl_http_event hev;
+    size_t hused = 0;
+    assert(bl_http_rx_init(&hrx, 1, hhead, sizeof(hhead), &hlim) == BL_OK);
+    assert(bl_http_rx_feed(&hrx, hout, hlen, 1, &hused, &hev) == BL_OK);
+    assert(hev.kind == BL_HTTP_EV_HEAD && hev.request.url_len == 9);
+    bl_http_event_fn cb = nullptr;
+    (void)cb;
     return 0;
 }

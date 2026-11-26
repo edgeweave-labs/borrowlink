@@ -44,6 +44,26 @@ The manifest, data points and RPC payloads are EdgeWeave's CBOR, not BorrowLink.
 is a ~200-line subset (unsigned ints, text, bool, float64, array/map headers, a skipping reader) that is fine to lift
 into firmware; EdgeWeave's `contract/gen.py` is meant to generate the real encoders for P3.
 
+## The HTTP profile on top of the driver
+
+HELLO with `profile = BORROWLINK_PROFILE_HTTP` and the driver's `on_data` hook (instead of `on_msg`) give an HTTP exchange; the helper is
+`adapters/common/bl_http_client.[ch]`:
+
+1. After `on_open`, `bl_http_client_send()` encodes the request head into a scratch buffer you own (5 + url + headers bytes) and sends
+   head and body through the session; the last byte carries DATA_END_MESSAGE_STREAM, which is what tells the Host the request is complete.
+2. `on_data` returns `bl_http_client_feed(&rx, data, size, end_stream, on_event, ctx)`: the receive parser (`bl_http_rx`, caller's head buffer,
+   caller's limits) reports the response as a HEAD event, BODY slices and an END event. A limit or a malformed head makes it return the RESET
+   reason (LIMIT_EXCEEDED, PROTOCOL_ERROR) for the driver to send.
+3. The exchange succeeded when the parser reached END (`rx.ended`) and did not fail (`rx.failed == 0`), and `on_end` is not a RESET. Check the
+   parser as well as `on_end`: a response refused in its final frame has already closed both directions, so the session ends normally.
+4. A refusal by the Host is a RESET with its reason in `on_end` (`NO_NETWORK`, `UPSTREAM_FAILED`, `UPSTREAM_TIMEOUT`, `REJECTED`, `BUSY`,
+   `LIMIT_EXCEEDED`, ...); mapping it to the product's own error, retrying and choosing another Host are the product's.
+5. HTTP allows one session at a time on a link, like every profile. A device that also keeps a Message session on the same link has to end
+   one before it starts the other.
+
+Authentication is not in the profile (PROTOCOL.md 5.1: on GATT the bond is the authenticator). A Host reached over a byte stream decides for
+itself how a request proves who sent it; BorrowLink only carries the headers.
+
 ## A GATT adapter (P4) differs in exactly these places
 
 - `send` writes one frame per characteristic write/indication (no record header: use `bl_binding_*` only for

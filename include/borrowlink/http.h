@@ -126,6 +126,76 @@ bl_result bl_http_response_head_size(const uint8_t *in, size_t n, size_t *head,
 bl_result bl_http_body_add(size_t *total, size_t chunk,
                            const bl_http_limits *lim);
 
+/* ---- streaming receive ------------------------------------------------- *
+ *
+ * One parser for both directions (request when the receiver is the Host,
+ * response when it is the initiator).  It is fed the DATA payloads of the
+ * session in arrival order, however they are cut, and reports the head once,
+ * the body in slices, and the end.  Nothing is buffered beyond the head (the
+ * caller gives the buffer), nothing allocates, and the caller's limits are
+ * checked before any of the field they guard is collected:
+ *
+ *   - the length fields of the head are compared with the limits as soon as
+ *     the fixed part (5 / 4 bytes) is in, so an oversized head is refused
+ *     before it is buffered (BL_ERROR_LIMIT_EXCEEDED);
+ *   - every body slice is counted with bl_http_body_add().
+ *
+ * `end_stream` is the only end marker (section 9): the logical message
+ * boundary (DATA_END_MESSAGE) carries no meaning for this profile and is not
+ * passed in.  The end of the stream before the head is complete is malformed.
+ */
+typedef enum {
+    BL_HTTP_EV_NONE = 0, /* nothing more until the next feed */
+    BL_HTTP_EV_HEAD,     /* head complete; event.request or event.response is valid */
+    BL_HTTP_EV_BODY,     /* event.data/size: a slice of the body */
+    BL_HTTP_EV_END       /* the stream ended after a complete head */
+} bl_http_event_kind;
+
+typedef struct {
+    uint8_t kind; /* bl_http_event_kind */
+    bl_http_request_view request;   /* HEAD of a request parser (body_len is 0) */
+    bl_http_response_view response; /* HEAD of a response parser (body_len is 0) */
+    const uint8_t *data;
+    size_t size;
+} bl_http_event;
+
+typedef struct {
+    uint8_t *head;       /* caller buffer for the head */
+    size_t head_cap;     /* >= fixed part + lim.max_url + lim.max_headers (request), fixed part + lim.max_headers (response) */
+    size_t have;         /* head bytes collected */
+    size_t need;         /* head size once the fixed part is in, else 0 */
+    size_t body_total;
+    bl_http_limits lim;
+    uint8_t is_request;
+    uint8_t head_done;
+    uint8_t ended;
+    uint8_t failed;      /* sticky: call bl_http_rx_init() again */
+} bl_http_rx;
+
+/* BL_ERROR_BUFFER_TOO_SMALL when head_cap cannot hold the largest head the
+ * limits allow. */
+bl_result bl_http_rx_init(bl_http_rx *rx, int is_request, uint8_t *head,
+                          size_t head_cap, const bl_http_limits *lim);
+
+/* Feed `input_size` bytes of the stream; `end_stream` says the stream ends
+ * after them.  Call in a loop, advancing by *consumed, until the event kind is
+ * BL_HTTP_EV_NONE or BL_HTTP_EV_END:
+ *
+ *     do {
+ *         r = bl_http_rx_feed(&rx, d + off, n - off, end, &used, &ev);
+ *         off += used;  ...handle ev...
+ *     } while (r == BL_OK && ev.kind != BL_HTTP_EV_NONE &&
+ *              ev.kind != BL_HTTP_EV_END);
+ *
+ * BL_ERROR_MALFORMED: unknown method or status, bad url or headers, or the
+ * stream ended inside the head.  BL_ERROR_LIMIT_EXCEEDED: a limit.  Both are
+ * sticky (the session should RESET: PROTOCOL_ERROR or LIMIT_EXCEEDED).
+ * BL_ERROR_STATE: fed after the end.  Views in the event point into the
+ * head buffer or the caller's input and are valid until the next call. */
+bl_result bl_http_rx_feed(bl_http_rx *rx, const uint8_t *input,
+                          size_t input_size, int end_stream, size_t *consumed,
+                          bl_http_event *event);
+
 #ifdef __cplusplus
 }
 #endif
