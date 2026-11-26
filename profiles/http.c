@@ -396,7 +396,7 @@ bl_result bl_http_rx_init(bl_http_rx *rx, int is_request, uint8_t *head,
 
 static bl_result bl_http_rx_fail(bl_http_rx *rx, bl_result result)
 {
-    rx->failed = 1u;
+    rx->failed = (uint8_t)result;
     return result;
 }
 

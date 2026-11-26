@@ -169,7 +169,7 @@ typedef struct {
     uint8_t is_request;
     uint8_t head_done;
     uint8_t ended;
-    uint8_t failed;      /* sticky: call bl_http_rx_init() again */
+    uint8_t failed;      /* 0, or the bl_result (BL_ERROR_MALFORMED or BL_ERROR_LIMIT_EXCEEDED) that stopped the parser; sticky: call bl_http_rx_init() again */
 } bl_http_rx;
 
 /* BL_ERROR_BUFFER_TOO_SMALL when head_cap cannot hold the largest head the

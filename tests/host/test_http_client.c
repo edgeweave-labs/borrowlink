@@ -306,7 +306,7 @@ static void test_oversized_head_refused_before_buffering(void)
     connect_and_send(&r, BL_HTTP_GET, NULL, 0u);
     host_respond(&r, bad, sizeof(bad), 2u);        /* the head is refused at its fourth byte, with the stream still open */
     pump(&r, 64u);
-    assert(r.heads == 0 && r.ended == 0 && r.hrx.failed == 1u);
+    assert(r.heads == 0 && r.ended == 0 && r.hrx.failed == BL_ERROR_LIMIT_EXCEEDED);
     assert(r.last_end.type == BL_ACT_SESSION_RESET && r.last_end.reset_reason == BORROWLINK_RESET_LIMIT_EXCEEDED);
 }
 
@@ -321,7 +321,7 @@ static void test_a_refused_final_frame_is_visible_in_the_parser(void)
     connect_and_send(&r, BL_HTTP_GET, NULL, 0u);
     host_respond(&r, bad, sizeof(bad), 32u);
     pump(&r, 64u);
-    assert(r.heads == 0 && r.ended == 0 && r.hrx.failed == 1u);
+    assert(r.heads == 0 && r.ended == 0 && r.hrx.failed == BL_ERROR_LIMIT_EXCEEDED);
 }
 
 static void test_truncated_head_is_a_protocol_error(void)
@@ -332,7 +332,7 @@ static void test_truncated_head_is_a_protocol_error(void)
     connect_and_send(&r, BL_HTTP_GET, NULL, 0u);
     host_respond(&r, G_RESPONSE_HEAD, 10u, 32u);     /* the stream ends inside the head */
     pump(&r, 64u);
-    assert(r.heads == 0 && r.ended == 0 && r.hrx.failed == 1u);
+    assert(r.heads == 0 && r.ended == 0 && r.hrx.failed == BL_ERROR_MALFORMED);
 }
 
 static void test_malformed_head_is_a_protocol_error(void)
@@ -344,7 +344,7 @@ static void test_malformed_head_is_a_protocol_error(void)
     connect_and_send(&r, BL_HTTP_GET, NULL, 0u);
     host_respond(&r, bad, sizeof(bad), 32u);
     pump(&r, 64u);
-    assert(r.heads == 0 && r.ended == 0 && r.hrx.failed == 1u);
+    assert(r.heads == 0 && r.ended == 0 && r.hrx.failed == BL_ERROR_MALFORMED);
 }
 
 static void test_peer_reset_reasons_reach_the_adapter(void)
