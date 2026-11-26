@@ -17,6 +17,8 @@ OUT_DIR = os.environ.get("BL_INTEROP_OUT", "/var/tmp")
 if EDGEWEAVE_DIR and EDGEWEAVE_DIR not in sys.path:
     sys.path.insert(0, EDGEWEAVE_DIR)
 sys.dont_write_bytecode = True
+if EDGEWEAVE_DIR:
+    import sdk_path  # noqa: E402,F401  the platform's modules (hub) need the SDK (link, contract) on sys.path: EDGEWEAVE_SDK says where it is
 
 
 def require_env():

@@ -4,6 +4,7 @@
 #
 #   tests/interop/run.sh            # everything
 #   EDGEWEAVE_REPO=/path tests/interop/run.sh
+#   EDGEWEAVE_SDK=/path ...         # the SDK the Python side uses (default: the one in that checkout)
 #   EDGEWEAVE_REF=<rev> ...         # which EdgeWeave commit to test against
 #
 # The EdgeWeave checkout is never modified: `git archive` exports the chosen
@@ -36,6 +37,8 @@ cc $cc_flags $ld_flags -I"$here/include" "$here/tests/host/crosscheck_tool.c" \
     "$here/src/wire.c" "$here/src/session.c" "$here/src/binding.c" \
     "$here/profiles/message.c" -o "$work/build/crosscheck_tool"
 
+# `git archive` leaves the SDK submodule out: the Python side takes the SDK the platform checkout has (EDGEWEAVE_SDK overrides).
+export EDGEWEAVE_SDK="${EDGEWEAVE_SDK:-$repo/deps/edgeweave-sdk}"
 export EDGEWEAVE_DIR="$work/ew"
 export BL_NODE_BIN="$work/build/borrowlink-linux-node"
 export BL_CROSSCHECK_BIN="$work/build/crosscheck_tool"
