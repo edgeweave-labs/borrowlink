@@ -51,6 +51,7 @@ when the transport closes first. A byte stream has no "the link is simply gone" 
 
 > On a byte-stream carrier, an orderly close of the transport by the peer (TCP FIN) counts as the end of the peer's direction.
 > If this side has already sent DATA_END_STREAM the session completes normally; if it has not, that is a transport error.
+> A close inside a record is a transport error in either case: the peer was still sending something.
 > An abnormal end of the transport (RST, timeout) is always a transport error.
 
 The C side expresses the rule with two separate events, `BL_EV_LINK_CLOSED` (orderly close) and `BL_EV_LINK_LOST` (error). The reasons are

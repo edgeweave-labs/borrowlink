@@ -228,6 +228,32 @@ static void host_calls_before_the_data_point(peer *p)
     peer_close(p);
 }
 
+/* A call that crosses the node's goodbye on the wire: too late for an answer, and
+ * no reason to call the exchange a failure. */
+static void host_calls_after_the_goodbye(peer *p)
+{
+    uint8_t buf[64];
+
+    until_messages(p, 1u);
+    queue_ack(p, published(p, 0u, TOPIC_MANIFEST), BORROWLINK_ACK_ACCEPTED);
+    flush(p);
+    until_messages(p, 2u);
+    queue_ack(p, published(p, 1u, TOPIC_TEMP_VALUE), BORROWLINK_ACK_ACCEPTED);
+    flush(p);
+    while (p->h.frames[p->h.frame_count - 1u].opcode !=
+           BORROWLINK_OPCODE_DATA_END_STREAM) {
+        ssize_t got = recv(p->fd, buf, sizeof(buf), 0);
+
+        assert(got > 0);
+        fh_receive(&p->h, buf, (size_t)got);
+    }
+    queue_rpc(p, 9u);
+    fh_send(&p->h, BL_CHANNEL_RELIABLE, BORROWLINK_OPCODE_DATA_END_STREAM, NULL,
+            0u);
+    flush(p);
+    assert(recv(p->fd, buf, sizeof(buf), 0) == 0); /* it leaves, silently */
+}
+
 /* Not a word from the Host: a timeout, as the exit status says. */
 static void host_is_silent(peer *p)
 {
@@ -341,9 +367,18 @@ int main(void)
     run(host_calls_too_often, "7", 0);
     run(host_never_stops_calling, "1", 0);
     run(host_calls_before_the_data_point, "7", 0);
+    run(host_calls_after_the_goodbye, "0", 0);
     run(host_refuses_the_manifest, "1", 4);
     run(host_resets_with_a_timeout, "1", 4);
     silent = 1;
-    run(host_is_silent, "1", 3);
+    {
+        const uint32_t before = la_now_ms();
+        uint32_t took;
+
+        run(host_is_silent, "1", 3);
+        took = la_now_ms() - before;
+        /* --timeout-ms 1500, not the example's own 5 s for a handshake */
+        assert(took >= 1500u && took < 4000u);
+    }
     return 0;
 }

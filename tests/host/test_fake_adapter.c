@@ -853,6 +853,47 @@ static void test_link_lost_inside_the_last_message(void)
     }
 }
 
+/* What the app lost with the old link is no fault of the next session. */
+static void test_a_lost_message_does_not_mark_the_next_session(void)
+{
+    rig r;
+
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    host_send_deliver(&r, 1u, 2u, (const uint8_t *)"abc", 3u, 32u);
+    r.in_msg = lose_link_on_header;
+    pump(&r, 64u);
+    assert(r.ends == 1);
+    r.in_msg = NULL;
+    open_again(&r);
+    assert(bl_driver_close(&r.drv) == BL_OK);
+    fh_send(&r.host, BL_CHANNEL_RELIABLE, BORROWLINK_OPCODE_DATA_END_STREAM,
+            NULL, 0u);
+    pump(&r, 64u);
+    assert(r.ends == 2 && r.last_end.type == BL_ACT_SET_LINK_IDLE);
+}
+
+/* The app has all there was of a message whose rest never comes: it is the
+ * Host that broke it, not the link. */
+static void test_a_message_the_host_leaves_unfinished(void)
+{
+    static const uint8_t m[] = {BORROWLINK_MSG_DELIVER, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+                                0xaa, 0, 2, 'a', 'b', 'c'};
+    rig r;
+
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    assert(bl_driver_close(&r.drv) == BL_OK);
+    fh_send(&r.host, BL_CHANNEL_RELIABLE, BORROWLINK_OPCODE_DATA, m, sizeof(m));
+    fh_send(&r.host, BL_CHANNEL_RELIABLE, BORROWLINK_OPCODE_DATA_END_STREAM,
+            NULL, 0u);
+    pump(&r, 64u);
+    assert(r.header_count == 1 && r.message_ends == 0);
+    assert(r.ends == 1 && r.last_end.type == BL_ACT_SESSION_RESET);
+    assert(r.last_end.local == 1u);
+    assert(r.last_end.reset_reason == BORROWLINK_RESET_PROTOCOL_ERROR);
+}
+
 static void feed_in_msg(void *ctx, const bl_msg_event *ev)
 {
     static const uint8_t other[] = {BL_CHANNEL_RELIABLE, 0x00, 0x12, 'Z', 'Z',
@@ -966,6 +1007,25 @@ static void test_a_broken_last_message_is_reported(void)
     }
 }
 
+/* ... and on_end, which says so, may already start on the next link: the RESET
+ * that could not be sent is not for that one. */
+static void test_a_broken_last_message_is_not_the_next_link_s(void)
+{
+    static const uint8_t bad[] = {0x7f, 0x00, 0x00};
+    rig r;
+
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    assert(bl_driver_close(&r.drv) == BL_OK);
+    r.in_end = replace_link_in_end;
+    fh_send(&r.host, BL_CHANNEL_RELIABLE,
+            BORROWLINK_OPCODE_DATA_END_MESSAGE_STREAM, bad, sizeof(bad));
+    pump(&r, 64u);
+    assert(r.last_end.reset_reason == BORROWLINK_RESET_PROTOCOL_ERROR);
+    assert(r.opened == 2 && r.drv.session.phase == BL_PHASE_ACTIVE);
+    assert(r.host.frame_count == 1u); /* HELLO, and no RESET behind it */
+}
+
 static void start_in_end(void *ctx)
 {
     rig *r = (rig *)ctx;
@@ -1060,6 +1120,9 @@ int main(void)
     test_link_lost_inside_a_hook();
     test_link_replaced_inside_a_send();
     test_link_lost_inside_the_last_message();
+    test_a_lost_message_does_not_mark_the_next_session();
+    test_a_message_the_host_leaves_unfinished();
+    test_a_broken_last_message_is_not_the_next_link_s();
     test_feed_inside_a_hook_is_refused();
     test_a_feed_error_is_not_about_the_next_link();
     test_a_broken_last_message_is_reported();
