@@ -55,7 +55,17 @@ typedef struct {
     uint8_t cur_payload[MAX_RPC_PAYLOAD];
     size_t cur_len;
     int cur_overflow;
-    int deliver_ready;
+    int deliver_ready; /* nothing more is fed until it is answered */
+    int answered;      /* calls answered so far */
+    int goal;          /* ... and how many the main loop waits for */
+    int closing;       /* I have closed my direction */
+    int failed;        /* the session cannot go on, whatever the driver says */
+    uint16_t wait_id;  /* the PUBLISH being waited for */
+    uint8_t ack_status;/* ... and what the Host said to it */
+    /* read from the socket, not yet fed */
+    uint8_t in[1024];
+    size_t in_len;
+    size_t in_off;
     /* settings */
     int verbose;
 } node;
@@ -112,6 +122,9 @@ static void hook_msg(void *ctx, const bl_msg_event *ev)
     case BL_MSG_EV_END:
         if (nd->cur.cmd == BORROWLINK_MSG_ACK) {
             (void)bl_msg_client_release_id(&nd->client, nd->cur.id);
+            if (nd->cur.id == nd->wait_id) {
+                nd->ack_status = nd->cur.status;
+            }
             say(nd, "ack id=%u status=%u", (unsigned)nd->cur.id,
                 (unsigned)nd->cur.status);
         } else if (nd->cur.cmd == BORROWLINK_MSG_DELIVER) {
@@ -135,13 +148,30 @@ static void hook_end(void *ctx, const bl_action *a)
 
 /* ------------------------------------------------------------ I/O pumping */
 
-/* Read once from the socket (up to timeout_ms) and feed the driver.
- * Returns 0, LA_TIMEOUT, or -1 on failure/EOF. */
+/* Feeds what was read, up to the end of the next DELIVER: there is room for one
+ * (cur, cur_payload), and one read may bring several.  A frame ends at most one
+ * message and is handed over on its last byte, so byte by byte is exact. */
+static int feed_input(node *nd)
+{
+    while (nd->in_off < nd->in_len && !nd->deliver_ready) {
+        if (bl_driver_feed(&nd->drv, nd->in + nd->in_off++, 1u) != BL_OK &&
+            !nd->finished) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Feed what is left of the last read, or read once from the socket (up to
+ * timeout_ms).  Returns 0, LA_TIMEOUT, or -1 on failure/EOF. */
 static int pump_once(node *nd, int timeout_ms)
 {
-    uint8_t buf[1024];
-    int n = la_recv(nd->fd, buf, sizeof(buf), timeout_ms);
+    int n;
 
+    if (nd->in_off < nd->in_len) {
+        return feed_input(nd);
+    }
+    n = la_recv(nd->fd, nd->in, sizeof(nd->in), timeout_ms);
     if (n == LA_TIMEOUT) {
         return LA_TIMEOUT;
     }
@@ -153,43 +183,18 @@ static int pump_once(node *nd, int timeout_ms)
         (void)bl_driver_link_lost(&nd->drv);
         return -1;
     }
-    if (bl_driver_feed(&nd->drv, buf, (size_t)n) != BL_OK && !nd->finished) {
-        return -1;
-    }
-    return 0;
-}
-
-static int wait_until(node *nd, int (*done)(const node *), int timeout_ms)
-{
-    uint32_t start = la_now_ms();
-
-    while (!done(nd)) {
-        uint32_t used = la_now_ms() - start;
-        int r;
-
-        if (nd->finished) {
-            return -1;
-        }
-        if (used >= (uint32_t)timeout_ms) {
-            return LA_TIMEOUT;
-        }
-        r = pump_once(nd, (int)((uint32_t)timeout_ms - used));
-        if (r == -1) {
-            return -1;
-        }
-        (void)bl_driver_tick(&nd->drv, la_now_ms());
-    }
-    return 0;
+    nd->in_len = (size_t)n;
+    nd->in_off = 0u;
+    return feed_input(nd);
 }
 
 static int is_open(const node *nd) { return nd->opened; }
 static int is_done(const node *nd) { return nd->finished; }
-static int has_deliver(const node *nd) { return nd->deliver_ready; }
-
-static uint16_t g_wait_id;
+static int is_served(const node *nd) { return nd->answered >= nd->goal; }
+static int all_acked(const node *nd) { return nd->client.count == 0u; }
 static int id_acked(const node *nd)
 {
-    return !bl_msg_client_is_pending(&nd->client, g_wait_id);
+    return !bl_msg_client_is_pending(&nd->client, nd->wait_id);
 }
 
 /* ------------------------------------------------------------ messages */
@@ -231,22 +236,6 @@ static int send_message(node *nd, const bl_msg_header *h, const uint8_t *payload
         off += p;
     }
     return 0;
-}
-
-static int publish_and_wait(node *nd, uint16_t topic, const uint8_t *payload,
-                            size_t n, int timeout_ms)
-{
-    bl_msg_header h;
-    uint16_t id = 0u;
-
-    memset(&h, 0, sizeof(h));
-    h.cmd = BORROWLINK_MSG_PUBLISH;
-    h.topic = topic;
-    if (send_message(nd, &h, payload, n, 64u, &id) != 0) {
-        return -1;
-    }
-    g_wait_id = id;
-    return wait_until(nd, id_acked, timeout_ms);
 }
 
 static int send_ack(node *nd, uint16_t id, uint8_t status)
@@ -445,6 +434,104 @@ static size_t build_reply(uint8_t *buf, size_t cap, uint64_t id, int ok,
     return w.overflow ? 0u : w.len;
 }
 
+/* ------------------------------------------------------------ serving */
+
+/* Answers the DELIVER in nd->cur: its ACK, then the reply as a PUBLISH, whose
+ * own ACK is not waited for here.  Returns 0 if the session can go on. */
+static int answer_deliver(node *nd)
+{
+    uint8_t payload[128];
+    bl_msg_header h;
+    rpc_req q;
+    size_t n;
+    int ok;
+
+    nd->deliver_ready = 0;
+    if (nd->client.count == nd->client.capacity) {
+        /* no id left for a reply: refuse the call instead of losing it */
+        return send_ack(nd, nd->cur.id, BORROWLINK_ACK_NO_CAPACITY);
+    }
+    /* a DELIVER must be acknowledged by its message_id */
+    if (send_ack(nd, nd->cur.id, BORROWLINK_ACK_ACCEPTED) != 0) {
+        return -1;
+    }
+    if (nd->cur.topic != TOPIC_RPC_REQUEST || nd->cur_overflow ||
+        parse_rpc(nd->cur_payload, nd->cur_len, &q) != 0) {
+        fprintf(stderr, "node: unusable DELIVER topic=0x%04x\n",
+                (unsigned)nd->cur.topic);
+        return -1;
+    }
+    say(nd, "rpc from 0x%016" PRIx64 ": %s.%s(color=%s on=%d)",
+        nd->cur.source_node_id, q.cap, q.method, q.color, q.on);
+    ok = strcmp(q.cap, "led") == 0 && strcmp(q.method, "set") == 0 && q.args_ok;
+    n = build_reply(payload, sizeof(payload), q.id, ok,
+                    "no_such_method: this node only implements led.set");
+    memset(&h, 0, sizeof(h));
+    h.cmd = BORROWLINK_MSG_PUBLISH;
+    h.topic = TOPIC_RPC_REPLY;
+    if (n == 0u || send_message(nd, &h, payload, n, 64u, NULL) != 0) {
+        return -1;
+    }
+    nd->answered++;
+    say(nd, "rpc answered ok=%d", ok);
+    return 0;
+}
+
+/* Runs the session until `done`.  Whatever is being waited for, a call that
+ * comes in meanwhile is answered: the Host does not know what we wait for.
+ * Returns 0, LA_TIMEOUT, or -1 when the session cannot go on. */
+static int wait_until(node *nd, int (*done)(const node *), int timeout_ms)
+{
+    uint32_t start = la_now_ms();
+
+    for (;;) {
+        uint32_t used;
+        int r;
+
+        if (nd->deliver_ready && !nd->finished) {
+            if (nd->closing) {
+                nd->deliver_ready = 0; /* I have said goodbye: too late */
+            } else if (answer_deliver(nd) != 0) {
+                nd->failed = 1;
+                return -1;
+            }
+        }
+        if (done(nd)) {
+            return 0;
+        }
+        if (nd->finished) {
+            return -1;
+        }
+        used = la_now_ms() - start;
+        if (used >= (uint32_t)timeout_ms) {
+            return LA_TIMEOUT;
+        }
+        r = pump_once(nd, (int)((uint32_t)timeout_ms - used));
+        if (r == -1 && !done(nd)) {
+            nd->failed = 1;
+            return -1;
+        }
+        (void)bl_driver_tick(&nd->drv, la_now_ms());
+    }
+}
+
+/* Returns 0 when the Host has answered; nd->ack_status is its answer. */
+static int publish_and_wait(node *nd, uint16_t topic, const uint8_t *payload,
+                            size_t n, int timeout_ms)
+{
+    bl_msg_header h;
+    uint16_t id = 0u;
+
+    memset(&h, 0, sizeof(h));
+    h.cmd = BORROWLINK_MSG_PUBLISH;
+    h.topic = topic;
+    if (send_message(nd, &h, payload, n, 64u, &id) != 0) {
+        return -1;
+    }
+    nd->wait_id = id;
+    return wait_until(nd, id_acked, timeout_ms);
+}
+
 /* ------------------------------------------------------------ main */
 
 static void usage(const char *argv0)
@@ -585,7 +672,12 @@ int main(int argc, char **argv)
     if (mlen == 0u ||
         publish_and_wait(&nd, TOPIC_MANIFEST, manifest, mlen, 5000) != 0) {
         fprintf(stderr, "node: manifest was not acknowledged\n");
-        rc = nd.finished ? 4 : 3;
+        rc = nd.finished || nd.failed ? 4 : 3;
+        goto out;
+    }
+    if (nd.ack_status != BORROWLINK_ACK_ACCEPTED) {
+        fprintf(stderr, "node: manifest was refused (status 0x%02x)\n",
+                (unsigned)nd.ack_status);
         goto out;
     }
     say(&nd, "manifest published (%zu bytes)", mlen);
@@ -597,55 +689,37 @@ int main(int argc, char **argv)
         cbor_w_f64(&w, temp);
         if (publish_and_wait(&nd, TOPIC_TEMP_VALUE, payload, w.len, 5000) != 0) {
             fprintf(stderr, "node: data point was not acknowledged\n");
-            rc = nd.finished ? 4 : 3;
+            rc = nd.finished || nd.failed ? 4 : 3;
             goto out;
         }
-        say(&nd, "data point published (sense.temperature value=%.2f)", temp);
+        if (nd.ack_status == BORROWLINK_ACK_ACCEPTED) {
+            say(&nd, "data point published (sense.temperature value=%.2f)",
+                temp);
+        } else {
+            say(&nd, "data point refused (status 0x%02x)",
+                (unsigned)nd.ack_status);
+        }
     }
 
-    for (i = 0; i < rpcs; ++i) {
-        rpc_req q;
-        size_t rl;
-        int ok;
-        const char *err = "";
+    while (nd.answered < rpcs) {
+        nd.goal = nd.answered + 1; /* timeout_ms is for each call */
+        if (wait_until(&nd, is_served, timeout_ms) != 0) {
+            fprintf(stderr, "node: no RPC arrived (%d of %d)\n", nd.answered,
+                    rpcs);
+            rc = nd.finished || nd.failed ? 4 : 3;
+            goto out;
+        }
+    }
 
-        nd.deliver_ready = 0;
-        if (wait_until(&nd, has_deliver, timeout_ms) != 0) {
-            fprintf(stderr, "node: no RPC arrived (%d of %d)\n", i, rpcs);
-            rc = nd.finished ? 4 : 3;
-            goto out;
-        }
-        nd.deliver_ready = 0;
-        /* a DELIVER must be acknowledged by its message_id */
-        if (send_ack(&nd, nd.cur.id, BORROWLINK_ACK_ACCEPTED) != 0) {
-            rc = 4;
-            goto out;
-        }
-        if (nd.cur.topic != TOPIC_RPC_REQUEST || nd.cur_overflow ||
-            parse_rpc(nd.cur_payload, nd.cur_len, &q) != 0) {
-            fprintf(stderr, "node: unusable DELIVER topic=0x%04x\n",
-                    (unsigned)nd.cur.topic);
-            rc = 4;
-            goto out;
-        }
-        say(&nd, "rpc from 0x%016" PRIx64 ": %s.%s(color=%s on=%d)",
-            nd.cur.source_node_id, q.cap, q.method, q.color, q.on);
-        ok = strcmp(q.cap, "led") == 0 && strcmp(q.method, "set") == 0 &&
-             q.args_ok;
-        if (!ok) {
-            err = "no_such_method: this node only implements led.set";
-        }
-        rl = build_reply(payload, sizeof(payload), q.id, ok, err);
-        if (rl == 0u ||
-            publish_and_wait(&nd, TOPIC_RPC_REPLY, payload, rl, 5000) != 0) {
-            fprintf(stderr, "node: RPC reply was not acknowledged\n");
-            rc = nd.finished ? 4 : 3;
-            goto out;
-        }
-        say(&nd, "rpc answered ok=%d", ok);
+    /* the last replies may still be on their way to the Hub */
+    if (wait_until(&nd, all_acked, 5000) != 0) {
+        fprintf(stderr, "node: RPC reply was not acknowledged\n");
+        rc = nd.finished || nd.failed ? 4 : 3;
+        goto out;
     }
 
     /* orderly end: close my direction, then wait for the Hub's */
+    nd.closing = 1;
     if (bl_driver_close(&nd.drv) != BL_OK) {
         rc = 4;
         goto out;

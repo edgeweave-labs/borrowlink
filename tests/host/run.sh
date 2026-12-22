@@ -24,6 +24,11 @@ dual_tests="tests/host/test_protocol_constants.c tests/host/test_wire.c"
 c_tests="tests/host/test_session.c tests/host/test_message.c \
 tests/host/test_binding.c tests/host/test_http.c tests/host/test_http_stream.c \
 tests/host/test_http_client.c tests/host/test_fake_adapter.c"
+# The Linux example: the node over a loopback socket, and its CBOR reader.
+example_tests="tests/host/test_example_cbor.c tests/host/test_linux_node.c"
+example_flags="-Iexamples/linux-node -Itests/fake_adapter"
+example_sources="examples/linux-node/cbor_min.c examples/linux-node/linux_adapter.c \
+tests/fake_adapter/fake_host.c"
 
 build_core() { # $1 = extra flags, $2 = output dir
     for src in $core_sources $driver_sources; do
@@ -56,6 +61,12 @@ for test_source in $c_tests; do
     # shellcheck disable=SC2086
     cc $c_flags -Itests/fake_adapter "$test_source" tests/fake_adapter/fake_host.c \
         $objs -o "$plain/$test_name"
+    "$plain/$test_name"
+done
+for test_source in $example_tests; do
+    test_name="$(basename "$test_source" .c)"
+    # shellcheck disable=SC2086
+    cc $c_flags $example_flags "$test_source" $example_sources $objs -o "$plain/$test_name"
     "$plain/$test_name"
 done
 
@@ -103,6 +114,14 @@ for test_source in $dual_tests $c_tests; do
     # shellcheck disable=SC2086
     cc $c_flags $san_flags $san_link -Itests/fake_adapter "$test_source" \
         tests/fake_adapter/fake_host.c $sobjs -o "$san/$test_name"
+    "$san/$test_name"
+    echo "  sanitized $test_name ok"
+done
+for test_source in $example_tests; do
+    test_name="$(basename "$test_source" .c)"
+    # shellcheck disable=SC2086
+    cc $c_flags $san_flags $san_link $example_flags "$test_source" $example_sources \
+        $sobjs -o "$san/$test_name"
     "$san/$test_name"
     echo "  sanitized $test_name ok"
 done

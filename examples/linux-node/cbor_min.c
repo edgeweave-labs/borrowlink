@@ -186,7 +186,7 @@ static int skip_depth(cbor_r *r, int depth)
     int major;
     uint64_t i;
 
-    if (depth > 16) {
+    if (r->err || depth > 16) {
         r->err = 1;
         return -1;
     }
@@ -218,7 +218,11 @@ static int skip_depth(cbor_r *r, int depth)
         }
         r->pos += (size_t)a;
         return 0;
-    case 4:
+    case 4: /* every item takes at least one byte */
+        if (a > r->n - r->pos) {
+            r->err = 1;
+            return -1;
+        }
         for (i = 0u; i < a; ++i) {
             if (skip_depth(r, depth + 1) != 0) {
                 return -1;
@@ -226,6 +230,10 @@ static int skip_depth(cbor_r *r, int depth)
         }
         return 0;
     case 5:
+        if (a > (r->n - r->pos) / 2u) {
+            r->err = 1;
+            return -1;
+        }
         for (i = 0u; i < a * 2u; ++i) {
             if (skip_depth(r, depth + 1) != 0) {
                 return -1;
