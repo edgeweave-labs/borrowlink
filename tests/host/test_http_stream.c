@@ -223,6 +223,28 @@ static void test_stream_ending_inside_the_head(void)
     }
 }
 
+/* An empty DATA frame has no payload to point at. */
+static void test_no_bytes_and_no_pointer(void)
+{
+    uint8_t stream[64], head[256];
+    size_t n = make_request(stream, sizeof(stream), BL_HTTP_POST, "abc");
+    size_t cut;
+
+    for (cut = 0u; cut <= n; ++cut) {
+        bl_http_rx rx;
+        bl_http_event ev;
+        size_t off = 0u, used = 0u;
+
+        assert(bl_http_rx_init(&rx, 1, head, sizeof(head), &LIM) == BL_OK);
+        while (off < cut) {
+            assert(bl_http_rx_feed(&rx, stream + off, cut - off, 0, &used, &ev) == BL_OK);
+            off += used;
+        }
+        assert(bl_http_rx_feed(&rx, NULL, 0u, 0, &used, &ev) == BL_OK);
+        assert(used == 0u && ev.kind == BL_HTTP_EV_NONE);
+    }
+}
+
 static void test_state_after_the_end(void)
 {
     uint8_t stream[64], head[256];
@@ -290,6 +312,7 @@ int main(void)
     test_oversized_fields_refused_at_the_fixed_part();
     test_malformed_heads();
     test_stream_ending_inside_the_head();
+    test_no_bytes_and_no_pointer();
     test_state_after_the_end();
     test_init_and_arguments();
     test_corruption_is_safe();

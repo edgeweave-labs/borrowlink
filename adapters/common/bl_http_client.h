@@ -43,8 +43,11 @@ typedef void (*bl_http_event_fn)(void *ctx, const bl_http_event *event);
 /* Encodes the request head into `scratch` (at least 5 + url_len + headers_len
  * bytes) and sends head, then body (if any) through the session.  The
  * request's direction is closed (DATA_END_MESSAGE_STREAM) after the last byte,
- * so the Host knows the request is complete.  Errors: those of
- * bl_http_encode_request() (nothing is sent), then of bl_driver_send(). */
+ * so the Host knows the request is complete.  `lim` applies to the request, its
+ * body included (max_body 0 allows none); it need not be the one given to the
+ * receive parser.  Errors: those of bl_http_encode_request(),
+ * BL_ERROR_LIMIT_EXCEEDED for the body (nothing is sent in either case), then
+ * those of bl_driver_send(). */
 bl_result bl_http_client_send(bl_driver *driver, uint8_t method,
                               const char *url, size_t url_len,
                               const char *headers, size_t headers_len,

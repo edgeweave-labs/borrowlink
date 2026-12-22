@@ -259,6 +259,7 @@ static void test_post_streams_head_then_body(void)
 
 static void test_request_limits_send_nothing(void)
 {
+    static const uint8_t body[257] = {0};
     rig r;
     char url[80];
 
@@ -273,7 +274,12 @@ static void test_request_limits_send_nothing(void)
                                r.scratch, 8u) == BL_ERROR_BUFFER_TOO_SMALL);
     assert(bl_http_client_send(&r.drv, 0x77, URL, strlen(URL), NULL, 0u, NULL, 0u, &r.lim, r.scratch,
                                sizeof(r.scratch)) == BL_ERROR_MALFORMED);
+    /* the body counts too, before its head is on the wire */
+    assert(bl_http_client_send(&r.drv, BL_HTTP_POST, URL, strlen(URL), NULL, 0u, body, 257u, &r.lim,
+                               r.scratch, sizeof(r.scratch)) == BL_ERROR_LIMIT_EXCEEDED);
     assert(r.host.frame_count == 1u);       /* only HELLO went out */
+    assert(bl_http_client_send(&r.drv, BL_HTTP_POST, URL, strlen(URL), NULL, 0u, body, 256u, &r.lim,
+                               r.scratch, sizeof(r.scratch)) == BL_OK);
 }
 
 static void test_response_body_over_limit_is_reset(void)

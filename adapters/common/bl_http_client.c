@@ -8,6 +8,7 @@ bl_result bl_http_client_send(bl_driver *driver, uint8_t method,
                               size_t scratch_cap)
 {
     size_t head_len = 0u;
+    size_t body_total = 0u;
     bl_result result;
 
     if (driver == NULL || (body == NULL && body_len != 0u)) {
@@ -15,6 +16,10 @@ bl_result bl_http_client_send(bl_driver *driver, uint8_t method,
     }
     result = bl_http_encode_request(scratch, scratch_cap, &head_len, method,
                                     url, url_len, headers, headers_len, lim);
+    if (result != BL_OK) {
+        return result;
+    }
+    result = bl_http_body_add(&body_total, body_len, lim);
     if (result != BL_OK) {
         return result;
     }

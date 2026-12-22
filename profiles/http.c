@@ -410,6 +410,9 @@ static bl_result bl_http_rx_collect(bl_http_rx *rx, const uint8_t *input,
     bl_result result;
 
     *used = 0u;
+    if (input_size == 0u) {
+        return BL_OK; /* `input` may be NULL */
+    }
     if (rx->need == 0u) {
         take = fixed - rx->have;
         if (take > input_size) {
