@@ -99,6 +99,9 @@ SET_LINK_ACTIVE
 DISCONNECT
 ~~~
 
+Of these the reference core outputs SET_LINK_IDLE and DISCONNECT today. The beacon and announcement actions and SET_LINK_ACTIVE
+are not implemented yet: an adapter that needs them decides by itself.
+
 NVS, the BLE controller and connection parameter updates belong to the ESP-IDF adapter.
 
 ---
@@ -359,7 +362,8 @@ method:
 | 0x07 | OPTIONS |
 
 headers use the standard text form, Name: value followed by CRLF; no empty CRLF line is required after the last header. A header
-name or value must not contain CR, LF or NUL.
+name or value must not contain CR, LF or NUL. The reference core refuses an empty line in headers, also after the last one, and a url with a control byte
+(0x00 to 0x1f, 0x7f) as malformed.
 
 Host response:
 
@@ -369,6 +373,8 @@ headers_len  2 bytes
 headers      headers_len bytes, UTF-8
 body         remaining stream bytes
 ~~~
+
+The reference core refuses a status outside 100 to 599 as malformed.
 
 The length of the body is not part of the profile header; DATA_END_STREAM is the only end marker. An HTTP 4xx or 5xx is a valid
 response, not UPSTREAM_FAILED. UPSTREAM_FAILED only means that no valid HTTP response could be obtained.
@@ -381,7 +387,7 @@ limit is answered with RESET: LIMIT_EXCEEDED.
 
 ### 9.1 Golden vectors
 
-Integers are big-endian (§7). The bytes below are the test constants of `tests/host/test_http.c` and what `profiles/http.c` was
+Integers are big-endian, as everywhere in this protocol (§4). The bytes below are the test constants of `tests/host/test_http.c` and what `profiles/http.c` was
 written against; they are examples only and do not change the definitions above.
 
 The head of the first logical message of a request (GET, url `http://example.com/a`, headers `Accept: */*`; the body is empty, and
@@ -545,7 +551,9 @@ The capacity of a Host's queue is an explicit limit. When it is full the Host an
 silently drop a RELIABLE message.
 
 A request_id must not be reused by the same endpoint before its ACK has arrived. The publisher increments message_id within each
-topic, modulo 65536. ACCEPTED from the broker for a PUBLISH only means that the message was accepted or put into the local mailbox;
+topic, modulo 65536. (The reference core uses one counter for all its topics and for request_id, and skips 0, so a gap in the
+message_id of one topic does not show that a message was lost.) The request_id of an ACK to a PUBLISH or a DELIVER is the
+message_id of that message. ACCEPTED from the broker for a PUBLISH only means that the message was accepted or put into the local mailbox;
 it does not mean that a subscriber received it, and does not guarantee that it survives a crash of the Host.
 
 A REALTIME PUBLISH and DELIVER must each fit into a single DATA_END_MESSAGE frame; above the negotiated maximum payload the layer

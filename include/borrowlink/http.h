@@ -12,7 +12,7 @@
  *   request head   method(1) url_len(2) headers_len(2) url headers
  *   response head  status(2) headers_len(2) headers
  *
- * Integers are big endian (section 7 byte order, same as every other field in
+ * Integers are big endian (section 4 byte order, same as every other field in
  * this library).  Return codes are bl_result.  BL_ERROR_LIMIT_EXCEEDED is the
  * case the session answers with RESET: LIMIT_EXCEEDED
  * (BORROWLINK_RESET_LIMIT_EXCEEDED).

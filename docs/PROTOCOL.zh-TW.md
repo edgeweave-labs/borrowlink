@@ -100,6 +100,9 @@ SET_LINK_ACTIVE
 DISCONNECT
 ~~~
 
+其中參考 core 目前只輸出 SET_LINK_IDLE 與 DISCONNECT。廣播與公告相關動作以及
+SET_LINK_ACTIVE 尚未實作，需要的 adapter 自行決定。
+
 NVS、BLE controller 與 connection parameter update 都屬於 ESP-IDF adapter。
 
 ---
@@ -369,7 +372,9 @@ method：
 | 0x07 | OPTIONS |
 
 headers 使用 Name: value 加 CRLF 的標準文字形式，最後一個 header 後不要求空白
-CRLF。header name/value 不得包含 CR、LF 或 NUL。
+CRLF。header name/value 不得包含 CR、LF 或 NUL。參考 core 遇到 headers 內
+的空白行（包括最後一個 header 之後）或帶控制位元組（0x00 到 0x1f、0x7f）的 url，
+視為格式錯誤而拒絕。
 
 Host response：
 
@@ -379,6 +384,8 @@ headers_len  2 bytes
 headers      headers_len bytes, UTF-8
 body         remaining stream bytes
 ~~~
+
+參考 core 把 100 到 599 以外的 status 視為格式錯誤而拒絕。
 
 body 長度不放進 profile header；DATA_END_STREAM 是唯一結束標記。HTTP 4xx/5xx 是
 合法 response，不是 UPSTREAM_FAILED。UPSTREAM_FAILED 只表示無法取得有效 HTTP
@@ -392,7 +399,7 @@ RESET：LIMIT_EXCEEDED。
 
 ### 9.1 Golden vectors
 
-整數為 big-endian（§7）。下列位元組是 `tests/host/test_http.c` 的測試常數，
+整數與本協定其他欄位一樣是 big-endian（§4）。下列位元組是 `tests/host/test_http.c` 的測試常數，
 也是 `profiles/http.c` 的實作依據；它們只是示例，不改變上面的定義。
 
 Request 第一個邏輯訊息的 head（GET、url `http://example.com/a`、headers
@@ -558,7 +565,9 @@ Host 的 queue 容量是明確上限。容量不足時回 NO_CAPACITY，不得�
 丟棄 RELIABLE message。
 
 request_id 在同一 endpoint 尚未收到 ACK 前不得重用。message_id 由 publisher
-在每個 topic 內 modulo 65536 遞增。Broker 對 PUBLISH 回 ACCEPTED 只代表已接受
+在每個 topic 內 modulo 65536 遞增。（參考 core 的所有 topic 與 request_id 共用
+一個計數器並跳過 0，因此單一 topic 的 message_id 跳號不代表掉訊息。）對 PUBLISH 或
+DELIVER 的 ACK，request_id 就是該訊息的 message_id。Broker 對 PUBLISH 回 ACCEPTED 只代表已接受
 或排入本機 mailbox，不代表 subscriber 已收到，也不保證 Host crash 後仍存在。
 
 REALTIME PUBLISH 與 DELIVER 必須各自放進單一 DATA_END_MESSAGE frame；超過

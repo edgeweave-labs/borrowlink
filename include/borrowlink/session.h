@@ -52,7 +52,8 @@ typedef struct {
     uint64_t node_id;         /* my non-zero node_id */
     uint64_t expected_peer_node_id; /* 0 = accept any; else ACCEPT must match (5.2) */
     uint16_t max_rx_payload;  /* largest DATA payload I accept (>= 14) */
-    uint32_t max_message_size;      /* bytes per logical message; 0 = unlimited */
+    uint32_t max_message_size;      /* bytes per logical message the peer may send;
+                                     * 0 = no limit of yours (up to 4 GiB - 1) */
     uint32_t handshake_timeout_ms;  /* HELLO_SENT timeout; 0 = none */
     uint8_t *tx_buf;          /* caller-owned frame scratch, >= 3 + 15 bytes */
     size_t tx_buf_size;

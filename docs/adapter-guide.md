@@ -69,9 +69,10 @@ itself how a request proves who sent it; BorrowLink only carries the headers.
 
 ## A GATT adapter (P4) differs in exactly these places
 
-- `send` writes one frame per characteristic write/indication (no record header: use `bl_binding_*` only for
-  byte streams) and picks the characteristic from `bl_action.channel`.
+- One characteristic write/indication carries one frame and no record header. `bl_driver` is for byte streams: its `send` hook gets a
+  whole record (`bytes[0]` = channel, 2 bytes of length, the frame from `bytes + 3`). An adapter either sends `bytes + 3` on the
+  characteristic of channel `bytes[0]`, or executes the reducer's actions itself and takes the channel from `bl_action.channel`.
 - Each received characteristic value is one frame: build a `BL_EV_RX_FRAME` with `channel` taken from the
-  characteristic and call the reducer directly (skip `bl_binding_rx`).
+  characteristic and call the reducer directly (skip `bl_binding_rx`), or put the 3 header bytes in front and call `bl_driver_feed()`.
 - `BL_EV_START` is sent when the Control subscription is ready (PROTOCOL.md 6), `keep_connected` comes from the Beacon.
 - `BL_EV_LINK_LOST` on disconnect; `BL_EV_LINK_CLOSED` is not used (a GATT link has no orderly half-close).

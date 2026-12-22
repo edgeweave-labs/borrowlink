@@ -7,7 +7,7 @@
 #include <borrowlink/http.h>
 
 /* Golden vectors, built by hand from PROTOCOL.md section 9 (integers big
- * endian, section 7) and copied into the golden-vector paragraph there. */
+ * endian, section 4) and copied into the golden-vector paragraph there. */
 static const uint8_t G_REQUEST[] = {
     0x01, 0x00, 0x14, 0x00, 0x0b,
     /* "http://example.com/a" */
@@ -21,6 +21,22 @@ static const uint8_t G_RESPONSE[] = {
     /* "Content-Type: text/plain" */
     0x43, 0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x74, 0x2d, 0x54, 0x79, 0x70, 0x65,
     0x3a, 0x20, 0x74, 0x65, 0x78, 0x74, 0x2f, 0x70, 0x6c, 0x61, 0x69, 0x6e
+};
+
+/* The two heads with a body of section 9.2. */
+static const uint8_t G_POST[] = {
+    0x02, 0x00, 0x14, 0x00, 0x18,
+    0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f, 0x65, 0x78, 0x61,
+    0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x61,
+    0x43, 0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x74, 0x2d, 0x54, 0x79, 0x70, 0x65,
+    0x3a, 0x20, 0x74, 0x65, 0x78, 0x74, 0x2f, 0x70, 0x6c, 0x61, 0x69, 0x6e,
+    0x68, 0x69
+};
+static const uint8_t G_NOT_FOUND[] = {
+    0x01, 0x94, 0x00, 0x11,
+    0x43, 0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x74, 0x2d, 0x4c, 0x65, 0x6e, 0x67,
+    0x74, 0x68, 0x3a, 0x20, 0x32,
+    0x6e, 0x6f
 };
 
 #define URL "http://example.com/a"
@@ -104,6 +120,30 @@ static void test_golden_response(void)
     assert(v.headers_len == 24u &&
            memcmp(v.headers, "Content-Type: text/plain", 24u) == 0);
     assert(v.body_len == 0u);
+}
+
+static void test_golden_bodies(void)
+{
+    uint8_t out[96];
+    size_t len = 0u;
+    bl_http_request_view v;
+    bl_http_response_view r;
+
+    assert(enc_req(out, sizeof(out), &len, BL_HTTP_POST, URL,
+                   "Content-Type: text/plain", &LIM) == BL_OK);
+    assert(len + 2u == sizeof(G_POST) && memcmp(out, G_POST, len) == 0);
+    assert(bl_http_decode_request(G_POST, sizeof(G_POST), &v, &LIM) == BL_OK);
+    assert(v.method == BL_HTTP_POST && v.body_len == 2u &&
+           memcmp(v.body, "hi", 2u) == 0);
+
+    assert(bl_http_encode_response(out, sizeof(out), &len, 404u,
+                                   "Content-Length: 2", 17u) == BL_OK);
+    assert(len + 2u == sizeof(G_NOT_FOUND) &&
+           memcmp(out, G_NOT_FOUND, len) == 0);
+    assert(bl_http_decode_response(G_NOT_FOUND, sizeof(G_NOT_FOUND), &r,
+                                   &LIM) == BL_OK);
+    assert(r.status == 404u && r.body_len == 2u &&
+           memcmp(r.body, "no", 2u) == 0);
 }
 
 static void test_all_methods_round_trip(void)
@@ -535,6 +575,7 @@ int main(void)
 {
     test_golden_request();
     test_golden_response();
+    test_golden_bodies();
     test_all_methods_round_trip();
     test_reject_method();
     test_reject_header_bytes();
@@ -547,6 +588,6 @@ int main(void)
     test_body_accounting();
     test_argument_checks();
     test_corruption_is_safe();
-    puts("test_http: 14 tests ok");
+    puts("test_http: 15 tests ok");
     return 0;
 }
