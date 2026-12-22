@@ -11,7 +11,7 @@ Date: 2026-11-15. Implementation: `src/session.c`, `profiles/message.c`, `src/bi
 
 ## 1. Stream binding (a new section)
 
-GATT stays the native carrier. Devices on Wi-Fi, simulated nodes and nodes that are services on a host use the same session and
+GATT stays the native carrier. Devices on Wi-Fi and nodes that are programs on a host use the same session and
 profiles over another carrier. Implementation: `include/borrowlink/binding.h`, `src/binding.c`.
 
 ### 1.1 Record format
