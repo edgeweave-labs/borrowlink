@@ -93,7 +93,12 @@ bl_result bl_driver_feed(bl_driver *d, const uint8_t *bytes, size_t n);
  * as the peer's max_rx_payload requires.  end_message/end_stream apply after
  * the last byte.  The caller never has to assemble a whole message.
  * BL_OK means every byte was handed to ops.send; if ops.send failed on the last
- * frame, on_end (already called) is what says so. */
+ * frame, on_end (already called) is what says so.
+ *
+ * BL_ERROR_STATE: the session ended before all of it was sent.  That covers one
+ * call.  To send one message with several calls when ops.send may put a new link
+ * in place of a broken one, compare d->link before each further call: once it has
+ * changed, the rest would be the start of a message in the new session. */
 bl_result bl_driver_send(bl_driver *d, const uint8_t *data, size_t size,
                          int end_message, int end_stream);
 

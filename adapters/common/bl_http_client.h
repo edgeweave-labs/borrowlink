@@ -17,8 +17,8 @@
  *     // HELLO profile = BORROWLINK_PROFILE_HTTP; after on_open:
  *     bl_http_client_send(drv, BL_HTTP_GET, url, url_len, hdr, hdr_len,
  *                         NULL, 0, &lim, scratch, sizeof(scratch));
- *     // my_on_data(): return bl_http_client_feed(&rx, data, size, end_stream,
- *     //                                         my_on_event, ctx);
+ *     // my_on_data(): return bl_http_client_feed(drv, &rx, data, size,
+ *     //                                         end_stream, my_on_event, ctx);
  *
  * The response is complete when the parser reported BL_HTTP_EV_END (rx->ended) and
  * did not fail (rx->failed == 0), whatever on_end says: a response that is
@@ -47,7 +47,8 @@ typedef void (*bl_http_event_fn)(void *ctx, const bl_http_event *event);
  * body included (max_body 0 allows none); it need not be the one given to the
  * receive parser.  Errors: those of bl_http_encode_request(),
  * BL_ERROR_LIMIT_EXCEEDED for the body (nothing is sent in either case), then
- * those of bl_driver_send(). */
+ * those of bl_driver_send(): BL_ERROR_STATE also when ops.send replaced the link
+ * while the head went out, and the body then stays out of the new session. */
 bl_result bl_http_client_send(bl_driver *driver, uint8_t method,
                               const char *url, size_t url_len,
                               const char *headers, size_t headers_len,
@@ -58,9 +59,14 @@ bl_result bl_http_client_send(bl_driver *driver, uint8_t method,
 /* Runs the receive parser over one DATA payload (the on_data hook) and calls
  * `fn` for each HEAD, BODY and END event.  Returns 0, or the RESET reason the
  * hook must return: LIMIT_EXCEEDED for a limit, PROTOCOL_ERROR for anything
- * malformed.  After a failure `rx` is dead until bl_http_rx_init(). */
-uint8_t bl_http_client_feed(bl_http_rx *rx, const uint8_t *data, size_t size,
-                            int end_stream, bl_http_event_fn fn, void *ctx);
+ * malformed.  After a failure `rx` is dead until bl_http_rx_init().
+ *
+ * `driver` is the one whose hook this is.  `fn` may report its link lost or
+ * closed, make `rx` ready for the next response and start on a new link: the rest
+ * of the payload is then dropped, without another event. */
+uint8_t bl_http_client_feed(const bl_driver *driver, bl_http_rx *rx,
+                            const uint8_t *data, size_t size, int end_stream,
+                            bl_http_event_fn fn, void *ctx);
 
 #ifdef __cplusplus
 }

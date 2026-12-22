@@ -54,9 +54,10 @@ HELLO with `profile = BORROWLINK_PROFILE_HTTP` and the driver's `on_data` hook (
 
 1. After `on_open`, `bl_http_client_send()` encodes the request head into a scratch buffer you own (5 + url + headers bytes) and sends
    head and body through the session; the last byte carries DATA_END_MESSAGE_STREAM, which is what tells the Host the request is complete.
-2. `on_data` returns `bl_http_client_feed(&rx, data, size, end_stream, on_event, ctx)`: the receive parser (`bl_http_rx`, caller's head buffer,
+2. `on_data` returns `bl_http_client_feed(driver, &rx, data, size, end_stream, on_event, ctx)`: the receive parser (`bl_http_rx`, caller's head buffer,
    caller's limits) reports the response as a HEAD event, BODY slices and an END event. A limit or a malformed head makes it return the RESET
-   reason (LIMIT_EXCEEDED, PROTOCOL_ERROR) for the driver to send.
+   reason (LIMIT_EXCEEDED, PROTOCOL_ERROR) for the driver to send. The event callback may give up on the link (`bl_driver_link_lost`) and start
+   on a new one; nothing more of the old response is delivered then.
 3. The exchange succeeded when the parser reached END (`rx.ended`) and did not fail (`rx.failed == 0`), and `on_end` is not a RESET. Check the
    parser as well as `on_end`: a response refused in its final frame has already closed both directions, so the session ends normally.
 4. A refusal by the Host is a RESET with its reason in `on_end` (`NO_NETWORK`, `UPSTREAM_FAILED`, `UPSTREAM_TIMEOUT`, `REJECTED`, `BUSY`,

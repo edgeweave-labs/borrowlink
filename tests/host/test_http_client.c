@@ -29,7 +29,8 @@ static const uint8_t G_RESPONSE_HEAD[] = {
     0x3a, 0x20, 0x74, 0x65, 0x78, 0x74, 0x2f, 0x70, 0x6c, 0x61, 0x69, 0x6e
 };
 
-typedef struct {
+typedef struct rig rig;
+struct rig {
     fake_host host;
     bl_driver drv;
     uint8_t tx[64];
@@ -48,12 +49,29 @@ typedef struct {
     char headers[128];
     uint8_t body[1024];
     size_t body_len;
-} rig;
+    void (*in_send)(rig *r);   /* what the app does inside a hook, once */
+    void (*in_event)(rig *r);
+    void (*in_end)(rig *r);
+};
+
+static void once(rig *r, void (**hook)(rig *r))
+{
+    void (*const run)(rig *r) = *hook;
+
+    *hook = NULL;
+    if (run != NULL) {
+        run(r);
+    }
+}
 
 static int rig_send(void *ctx, const uint8_t *bytes, size_t n)
 {
     rig *r = (rig *)ctx;
 
+    if (r->in_send != NULL) {
+        once(r, &r->in_send);
+        return 0; /* the bytes were for the old link */
+    }
     fh_receive(&r->host, bytes, n);
     return 0;
 }
@@ -72,6 +90,7 @@ static void rig_on_end(void *ctx, const bl_action *a)
 
     r->ends++;
     r->last_end = *a;
+    once(r, &r->in_end);
 }
 
 static void rig_on_event(void *ctx, const bl_http_event *ev)
@@ -92,6 +111,7 @@ static void rig_on_event(void *ctx, const bl_http_event *ev)
     } else if (ev->kind == BL_HTTP_EV_END) {
         r->ended++;
     }
+    once(r, &r->in_event);
 }
 
 static uint8_t rig_on_data(void *ctx, const uint8_t *data, size_t size,
@@ -100,7 +120,7 @@ static uint8_t rig_on_data(void *ctx, const uint8_t *data, size_t size,
     rig *r = (rig *)ctx;
 
     (void)end_message;      /* the HTTP profile has no use for message boundaries */
-    return bl_http_client_feed(&r->hrx, data, size, end_stream, rig_on_event, r);
+    return bl_http_client_feed(&r->drv, &r->hrx, data, size, end_stream, rig_on_event, r);
 }
 
 static void rig_init2(rig *r, size_t max_body, uint16_t host_max_rx, uint16_t my_max_rx)
@@ -432,6 +452,104 @@ static void test_golden_exchange(void)
     assert(r.status == 200 && r.body_len == 2u && memcmp(r.body, "ok", 2u) == 0 && r.ended == 1);
 }
 
+/* ------------------------------------- the app gives up on the link in a hook */
+
+static void fresh_parser(rig *r)
+{
+    assert(bl_http_rx_init(&r->hrx, 0, r->head, sizeof(r->head), &r->lim) == BL_OK);
+    r->heads = 0;
+    r->body_len = 0u;
+    r->ended = 0;
+}
+
+static void lose_the_link(rig *r)
+{
+    assert(bl_driver_link_lost(&r->drv) == BL_OK);
+}
+
+static void start_on_a_new_link(rig *r)
+{
+    fh_init(&r->host, 48u);
+    assert(bl_driver_start(&r->drv, 0x4343u, 900u) == BL_OK);
+}
+
+static void replace_the_link(rig *r)
+{
+    lose_the_link(r);
+    fresh_parser(r);
+    start_on_a_new_link(r);
+}
+
+static void replace_the_link_and_open(rig *r)
+{
+    replace_the_link(r);
+    pump(r, 64u);
+    assert(r->opened == 2);
+}
+
+/* 503 and "old body" in one frame: the app has seen enough at the head. */
+static void drop_link_at_the_head(rig *r, void (*in_event)(rig *r), void (*in_end)(rig *r))
+{
+    static const uint8_t resp[] = {0x01, 0xf7, 0x00, 0x00, 'o', 'l', 'd', ' ', 'b', 'o', 'd', 'y'};
+
+    rig_init(r, 256u);
+    connect_and_send(r, BL_HTTP_GET, NULL, 0u);
+    r->in_event = in_event;
+    r->in_end = in_end;
+    host_respond(r, resp, sizeof(resp), 32u);
+    pump(r, 64u);
+    assert(r->ends == 1);
+}
+
+static void next_exchange_works(rig *r)
+{
+    static const uint8_t resp[] = {0x00, 0xc8, 0x00, 0x00, 'n', 'e', 'w'};
+
+    pump(r, 64u);
+    assert(r->opened == 2 && r->heads == 0 && r->hrx.failed == 0);
+    assert(bl_http_client_send(&r->drv, BL_HTTP_GET, URL, strlen(URL), HDR, strlen(HDR), NULL, 0u, &r->lim,
+                               r->scratch, sizeof(r->scratch)) == BL_OK);
+    host_respond(r, resp, sizeof(resp), 3u);
+    pump(r, 64u);
+    assert(r->status == 200 && r->body_len == 3u && memcmp(r->body, "new", 3u) == 0);
+    assert(r->ended == 1 && r->hrx.failed == 0 && r->ends == 2);
+    assert(r->host.protocol_errors == 0);
+}
+
+static void test_nothing_of_a_response_comes_after_its_link_is_gone(void)
+{
+    rig r;
+
+    drop_link_at_the_head(&r, lose_the_link, NULL);
+    assert(r.heads == 1 && r.status == 503 && r.body_len == 0u && r.ended == 0);
+
+    /* the parser made ready for the next response does not get the old one's rest */
+    drop_link_at_the_head(&r, replace_the_link, NULL);
+    next_exchange_works(&r);
+
+    /* the same, made ready in on_end and used later */
+    drop_link_at_the_head(&r, lose_the_link, fresh_parser);
+    start_on_a_new_link(&r);
+    next_exchange_works(&r);
+}
+
+/* The head went out on a link that is gone; its body is not a request. */
+static void test_a_body_does_not_follow_its_head_to_a_new_link(void)
+{
+    static const uint8_t body[] = {'B', 'O', 'D', 'Y'};
+    rig r;
+
+    rig_init(&r, 256u);
+    assert(bl_driver_start(&r.drv, 0x4242u, 100u) == BL_OK);
+    pump(&r, 64u);
+    r.in_send = replace_the_link_and_open;
+    assert(bl_http_client_send(&r.drv, BL_HTTP_POST, URL, strlen(URL), HDR, strlen(HDR), body, sizeof(body),
+                               &r.lim, r.scratch, sizeof(r.scratch)) == BL_ERROR_STATE);
+    assert(r.host.frame_count == 1u);       /* the new HELLO, nothing else */
+    r.ends = 1;
+    next_exchange_works(&r);
+}
+
 int main(void)
 {
     test_golden_exchange();
@@ -446,5 +564,7 @@ int main(void)
     test_malformed_head_is_a_protocol_error();
     test_peer_reset_reasons_reach_the_adapter();
     test_status_4xx_is_a_response_not_a_failure();
+    test_nothing_of_a_response_comes_after_its_link_is_gone();
+    test_a_body_does_not_follow_its_head_to_a_new_link();
     return 0;
 }
