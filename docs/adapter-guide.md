@@ -68,7 +68,7 @@ HELLO with `profile = BORROWLINK_PROFILE_HTTP` and the driver's `on_data` hook (
 Authentication is not in the profile (PROTOCOL.md 5.1: on GATT the bond is the authenticator). A Host reached over a byte stream decides for
 itself how a request proves who sent it; BorrowLink only carries the headers.
 
-## A GATT adapter (P4) differs in exactly these places
+## A GATT adapter differs in exactly these places
 
 - One characteristic write/indication carries one frame and no record header. `bl_driver` is for byte streams: its `send` hook gets a
   whole record (`bytes[0]` = channel, 2 bytes of length, the frame from `bytes + 3`). An adapter either sends `bytes + 3` on the

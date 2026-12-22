@@ -50,8 +50,9 @@ On a byte stream every frame is preceded by 3 bytes (big-endian):
 when the transport closes first. A byte stream has no "the link is simply gone" as GATT has, so a rule is needed:
 
 > On a byte-stream carrier, an orderly close of the transport by the peer (TCP FIN) counts as the end of the peer's direction.
-> If this side has already sent DATA_END_STREAM the session completes normally; if it has not, that is a transport error.
-> A close inside a record is a transport error in either case: the peer was still sending something.
+> If this side has already sent DATA_END_STREAM and no message of the peer is open, the session completes normally; otherwise that
+> is a transport error. A message is open from its first byte until DATA_END_MESSAGE or DATA_END_STREAM.
+> A close inside a record is a transport error in any case: the peer was still sending something.
 > An abnormal end of the transport (RST, timeout) is always a transport error.
 
 The C side expresses the rule with two separate events, `BL_EV_LINK_CLOSED` (orderly close) and `BL_EV_LINK_LOST` (error). The reasons are
@@ -150,4 +151,4 @@ At the byte level (beacon, frame, HELLO, ACCEPT, the five Message commands, reco
 show no difference. The differences in behaviour are only items 11 and 12 of section 3 (the Hub's handling of END_STREAM differs from §8 of
 PROTOCOL.md). Python was not changed for either, and C was not bent to suit it: C follows PROTOCOL.md (a message closed half-way is an error;
 a session is complete only after END_STREAM from both sides) and adds one rule on a byte-stream carrier, "an orderly close of the transport
-equals the peer's END_STREAM" (section 1.3), which should be written down.
+between two messages equals the peer's END_STREAM" (section 1.3), which should be written down.
