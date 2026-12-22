@@ -77,10 +77,12 @@ static void bl_driver_deliver(bl_driver *d, const bl_action *act)
             break;
         }
         if (d->ops.on_msg != NULL) {
+            d->delivering = ev.kind != BL_MSG_EV_END;
             d->ops.on_msg(d->ctx, &ev);
             if (d->link != link) {
                 return;
             }
+            d->delivering = 0u;
         }
         if (ev.kind == BL_MSG_EV_END) {
             break;
@@ -136,15 +138,24 @@ static int bl_driver_execute(bl_driver *d, const bl_action *act)
     return 0;
 }
 
-/* The Host's last frame closed both directions and its Message is broken.  No
- * RESET can go out any more, but this is not the normal end of a session.  (A
- * profile with on_data knows from its own parser.) */
+/* The Host's last frame closed both directions, but its Message is broken, or
+ * a hook lost the link before the app had all of it.  No RESET can go out any
+ * more, but this is not the normal end of a session.  (A profile with on_data
+ * got the payload in one piece and knows from its own parser.) */
 static void bl_driver_end_broken(bl_driver *d, bl_action *act)
 {
     const uint8_t reason = d->deferred_reset;
+    const uint8_t delivering = d->delivering;
 
-    if (reason == 0u || d->ops.on_data != NULL ||
-        (act->type != BL_ACT_SET_LINK_IDLE && act->type != BL_ACT_DISCONNECT)) {
+    if (act->type != BL_ACT_SET_LINK_IDLE && act->type != BL_ACT_DISCONNECT) {
+        return;
+    }
+    if (delivering) {
+        act->type = BL_ACT_SESSION_RESET;
+        act->error = BL_ERR_TRANSPORT;
+        return;
+    }
+    if (reason == 0u || d->ops.on_data != NULL) {
         return;
     }
     act->type = BL_ACT_SESSION_RESET;
@@ -218,6 +229,9 @@ bl_result bl_driver_feed(bl_driver *d, const uint8_t *bytes, size_t n)
     const uint32_t link = d->link;
     size_t off = 0u;
 
+    if (d->session.outstanding != BL_ACT_NONE) {
+        return BL_ERROR_BUSY; /* a hook may still be reading rx_buf */
+    }
     /* Once a hook reported the link gone, the rest of `bytes` is of no session
      * any more, least of all of one the hook started on a new link. */
     while (off < n && d->link == link) {
@@ -235,7 +249,7 @@ bl_result bl_driver_feed(bl_driver *d, const uint8_t *bytes, size_t n)
                 return r;
             }
             (void)bl_driver_apply(d, ev, NULL);
-            return r;
+            return d->link == link ? r : BL_OK; /* on_end replaced the link */
         }
         off += used;
         if (!rec.ready) {
@@ -305,6 +319,7 @@ bl_result bl_driver_reset(bl_driver *d, uint8_t reason)
 static bl_result bl_driver_link_gone(bl_driver *d, bl_event_type type)
 {
     bl_event ev;
+    bl_result r;
 
     d->link++;
     d->deferred_reset = 0u;
@@ -312,7 +327,9 @@ static bl_result bl_driver_link_gone(bl_driver *d, bl_event_type type)
                              d->rx.max_frame);
     memset(&ev, 0, sizeof(ev));
     ev.type = (uint8_t)type;
-    return bl_driver_apply(d, ev, NULL);
+    r = bl_driver_apply(d, ev, NULL);
+    d->delivering = 0u; /* the hook that called has nothing more to come */
+    return r;
 }
 
 bl_result bl_driver_link_lost(bl_driver *d)

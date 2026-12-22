@@ -19,8 +19,8 @@ it calls a `send` hook and is fed bytes. A new adapter normally reuses it unchan
 2. **Receive loop**: call `bl_driver_feed(d, bytes, n)` with whatever `recv()` returned (any fragmentation).
    `recv() == 0` -> `bl_driver_link_closed(d)`; `recv() < 0` or the socket event loop reports an error ->
    `bl_driver_link_lost(d)`. Report **every** end of the transport this way, also when your own code closes the socket and when no
-   session is open: it is what makes the next connection start on a record boundary. An error from `bl_driver_feed()` means the stream
-   lost its framing and nothing more can be read from it: close the socket and call `bl_driver_link_lost(d)`.
+   session is open: it is what makes the next connection start on a record boundary. Do not feed from inside a hook
+   (`BL_ERROR_BUSY`, nothing taken). Any other error from `bl_driver_feed()` means the stream lost its framing and nothing more can be read from it: close the socket and call `bl_driver_link_lost(d)`.
 3. **Start**: after the TCP/TLS connection is up, `bl_driver_start(d, xid, now_ms)`. `xid` must be non-zero and come
    from the platform RNG (`esp_random()`); `now_ms` from a monotonic clock (`esp_timer_get_time()/1000`).
 4. **Time**: call `bl_driver_tick(d, now_ms)` periodically (100 ms is plenty) if `handshake_timeout_ms` is set.

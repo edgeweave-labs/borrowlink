@@ -40,7 +40,7 @@ typedef struct {
     void (*on_status)(void *ctx, const uint8_t *data, size_t size);
     /* SESSION_RESET, SET_LINK_IDLE or DISCONNECT, once per session.  The driver
      * is idle when this hook has returned; inside it bl_driver_start() is still
-     * BL_ERROR_BUSY.  It also fires, without an on_open, for a HELLO of the Host
+     * BL_ERROR_BUSY (unless the hook first reports the link lost).  It also fires, without an on_open, for a HELLO of the Host
      * on an idle link, which the driver refuses (SESSION_RESET, local,
      * REJECTED).  If the Host's last frame carries a broken Message, both
      * directions are closed and no RESET can be sent: the hook then reports
@@ -72,6 +72,7 @@ typedef struct {
     uint8_t end_reset_reason;
     uint8_t end_error;
     uint8_t deferred_reset;/* reason to RESET once the current action is done */
+    uint8_t delivering;    /* a message of the frame is not all with the app */
     uint32_t link;         /* changes when the link is reported lost or closed */
 } bl_driver;
 
@@ -81,10 +82,11 @@ bl_result bl_driver_init(bl_driver *d, const bl_driver_config *cfg,
 /* The Control channel is ready: send HELLO. */
 bl_result bl_driver_start(bl_driver *d, uint16_t xid, uint32_t now_ms);
 
-/* Bytes arrived from the stream (any fragmentation).  An error means the
- * stream lost its framing (or the caller broke the rules): the session has been
- * ended, nothing more can be read from this link, and the app closes it and
- * calls bl_driver_link_lost(). */
+/* Bytes arrived from the stream (any fragmentation).  BL_ERROR_BUSY: called
+ * from inside a hook, nothing was taken; feed the bytes again once the hook has
+ * returned.  Any other error means the stream lost its framing: the session has
+ * been ended, nothing more can be read from this link, and the app closes it
+ * and calls bl_driver_link_lost(). */
 bl_result bl_driver_feed(bl_driver *d, const uint8_t *bytes, size_t n);
 
 /* Streams `size` bytes of the current logical message, splitting into frames

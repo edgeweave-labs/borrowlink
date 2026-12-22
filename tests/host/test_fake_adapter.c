@@ -808,6 +808,105 @@ static void test_link_replaced_inside_a_send(void)
     assert(r.drv.session.phase == BL_PHASE_ACTIVE);
 }
 
+static void lose_link_at(void *ctx, const bl_msg_event *ev)
+{
+    rig *r = (rig *)ctx;
+
+    if (ev->kind == r->data_reason) { /* here: the event to do it at */
+        assert(bl_driver_link_lost(&r->drv) == BL_OK);
+    }
+}
+
+/* The Host's last frame closed the session, but the app has not seen all of it
+ * when it loses the link: that is not the normal end. */
+static void test_link_lost_inside_the_last_message(void)
+{
+    static const uint8_t kinds[] = {BL_MSG_EV_HEADER, BL_MSG_EV_PAYLOAD,
+                                    BL_MSG_EV_END};
+    uint8_t m[] = {BORROWLINK_MSG_DELIVER, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xaa,
+                   0, 2, 'a', 'b', 'c'};
+    size_t i;
+
+    for (i = 0u; i < 3u; ++i) {
+        rig r;
+
+        rig_init(&r, 1, 32u, 32u);
+        connect_and_open(&r, 8u);
+        assert(bl_driver_close(&r.drv) == BL_OK);
+        r.in_msg = lose_link_at;
+        r.data_reason = kinds[i];
+        fh_send(&r.host, BL_CHANNEL_RELIABLE,
+                BORROWLINK_OPCODE_DATA_END_MESSAGE_STREAM, m, sizeof(m));
+        pump(&r, 64u);
+        assert(r.ends == 1);
+        if (kinds[i] == BL_MSG_EV_END) {
+            assert(r.last_end.type == BL_ACT_DISCONNECT);
+        } else {
+            assert(r.last_end.type == BL_ACT_SESSION_RESET);
+            assert(r.last_end.error == BL_ERR_TRANSPORT);
+            assert(r.last_end.reset_reason == 0u && r.last_end.local == 0u);
+        }
+        r.in_msg = NULL;
+        open_again(&r);
+        assert(bl_driver_link_closed(&r.drv) == BL_OK);
+        assert(r.ends == 2 && r.last_end.error == BL_ERR_TRANSPORT);
+    }
+}
+
+static void feed_in_msg(void *ctx, const bl_msg_event *ev)
+{
+    static const uint8_t other[] = {BL_CHANNEL_RELIABLE, 0x00, 0x12, 'Z', 'Z',
+                                    'Z', 'Z', 'Z', 'Z', 'Z', 'Z', 'Z', 'Z',
+                                    'Z', 'Z', 'Z', 'Z', 'Z', 'Z', 'Z'};
+    static const uint8_t broken[] = {0x07, 0x00, 0x08};
+    rig *r = (rig *)ctx;
+
+    if (ev->kind == BL_MSG_EV_HEADER) {
+        assert(bl_driver_feed(&r->drv, other, sizeof(other)) == BL_ERROR_BUSY);
+        assert(bl_driver_feed(&r->drv, broken, sizeof(broken)) ==
+               BL_ERROR_BUSY);
+    }
+}
+
+/* The payload being delivered lies in the buffer the next record goes to. */
+static void test_feed_inside_a_hook_is_refused(void)
+{
+    rig r;
+
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    r.in_msg = feed_in_msg;
+    host_send_deliver(&r, 1u, 2u, (const uint8_t *)"abc", 3u, 32u);
+    host_send_deliver(&r, 2u, 2u, (const uint8_t *)"def", 3u, 32u);
+    pump(&r, 21u);
+    assert(r.ends == 0 && r.message_ends == 2);
+    assert(r.payload_len == 3u && memcmp(r.payload, "def", 3u) == 0);
+}
+
+static void replace_link_in_end(void *ctx)
+{
+    rig *r = (rig *)ctx;
+
+    r->in_end = NULL;
+    assert(bl_driver_link_lost(&r->drv) == BL_OK);
+    reconnect(r);
+}
+
+/* An error means "close this link"; there is a new one already. */
+static void test_a_feed_error_is_not_about_the_next_link(void)
+{
+    static const uint8_t broken[] = {0x07, 0x00, 0x08};
+    rig r;
+
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    r.in_end = replace_link_in_end;
+    assert(bl_driver_feed(&r.drv, broken, sizeof(broken)) == BL_OK);
+    assert(r.ends == 1);
+    pump(&r, 8u);
+    assert(r.opened == 2 && r.ends == 1);
+}
+
 /* ------------------------------------------------ how a session ends */
 
 static void test_a_broken_last_message_is_reported(void)
@@ -960,6 +1059,9 @@ int main(void)
     test_transport_closed_inside_a_record();
     test_link_lost_inside_a_hook();
     test_link_replaced_inside_a_send();
+    test_link_lost_inside_the_last_message();
+    test_feed_inside_a_hook_is_refused();
+    test_a_feed_error_is_not_about_the_next_link();
     test_a_broken_last_message_is_reported();
     test_start_inside_on_end_is_refused();
     test_a_tx_buffer_larger_than_a_record();
