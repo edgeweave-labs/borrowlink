@@ -179,7 +179,65 @@ static void host_calls_twice_at_once(peer *p)
     peer_close(p);
 }
 
-/* More calls than the node can keep replies for: the last one is told so. */
+/* Every reply is acknowledged together with yet another call: the node has done
+ * what it came for and leaves all the same. */
+static void host_never_stops_calling(peer *p)
+{
+    until_messages(p, 1u);
+    queue_ack(p, published(p, 0u, TOPIC_MANIFEST), BORROWLINK_ACK_ACCEPTED);
+    flush(p);
+    until_messages(p, 2u);
+    queue_ack(p, published(p, 1u, TOPIC_TEMP_VALUE), BORROWLINK_ACK_ACCEPTED);
+    queue_rpc(p, 9u);
+    flush(p);
+    until_messages(p, 4u);
+    acked(p, 2u, 9u, BORROWLINK_ACK_ACCEPTED);
+    queue_rpc(p, 10u);
+    queue_ack(p, published(p, 3u, TOPIC_RPC_REPLY), BORROWLINK_ACK_ACCEPTED);
+    flush(p);
+    until_messages(p, 5u);
+    acked(p, 4u, 10u, BORROWLINK_ACK_NO_CAPACITY);
+    peer_close(p);
+}
+
+/* Calls take all the ids they can before the data point has one. */
+static void host_calls_before_the_data_point(peer *p)
+{
+    uint16_t i;
+
+    until_messages(p, 1u);
+    for (i = 0u; i < 7u; ++i) {
+        queue_rpc(p, (uint16_t)(100u + i));
+    }
+    queue_ack(p, published(p, 0u, TOPIC_MANIFEST), BORROWLINK_ACK_ACCEPTED);
+    queue_rpc(p, 107u);
+    flush(p);
+    /* 6 answered, 1 refused while the manifest holds an id, 1 answered; the
+     * data point still finds one */
+    until_messages(p, 1u + 6u * 2u + 1u + 2u + 1u);
+    for (i = 0u; i < 6u; ++i) {
+        acked(p, 1u + i * 2u, (uint16_t)(100u + i), BORROWLINK_ACK_ACCEPTED);
+        queue_ack(p, published(p, 2u + i * 2u, TOPIC_RPC_REPLY),
+                  BORROWLINK_ACK_ACCEPTED);
+    }
+    acked(p, 13u, 106u, BORROWLINK_ACK_NO_CAPACITY);
+    acked(p, 14u, 107u, BORROWLINK_ACK_ACCEPTED);
+    queue_ack(p, published(p, 15u, TOPIC_RPC_REPLY), BORROWLINK_ACK_ACCEPTED);
+    queue_ack(p, published(p, 16u, TOPIC_TEMP_VALUE), BORROWLINK_ACK_ACCEPTED);
+    flush(p);
+    peer_close(p);
+}
+
+/* Not a word from the Host: a timeout, as the exit status says. */
+static void host_is_silent(peer *p)
+{
+    uint8_t buf[64];
+
+    while (recv(p->fd, buf, sizeof(buf), 0) > 0) {
+    }
+}
+
+/* More calls than the node can keep replies for: the others are told so. */
 static void host_calls_too_often(peer *p)
 {
     uint16_t i;
@@ -193,13 +251,14 @@ static void host_calls_too_often(peer *p)
         queue_rpc(p, (uint16_t)(100u + i));
     }
     flush(p);
-    until_messages(p, 2u + 8u * 2u + 1u);
-    for (i = 0u; i < 8u; ++i) {
+    until_messages(p, 2u + 7u * 2u + 2u);
+    for (i = 0u; i < 7u; ++i) {
         acked(p, 2u + i * 2u, (uint16_t)(100u + i), BORROWLINK_ACK_ACCEPTED);
         queue_ack(p, published(p, 3u + i * 2u, TOPIC_RPC_REPLY),
                   BORROWLINK_ACK_ACCEPTED);
     }
-    acked(p, 18u, 108u, BORROWLINK_ACK_NO_CAPACITY);
+    acked(p, 16u, 107u, BORROWLINK_ACK_NO_CAPACITY);
+    acked(p, 17u, 108u, BORROWLINK_ACK_NO_CAPACITY);
     flush(p);
     peer_close(p);
 }
@@ -216,6 +275,8 @@ static void host_refuses_the_manifest(peer *p)
     assert(recv(p->fd, buf, sizeof(buf), 0) == 0); /* it leaves, silently */
 }
 
+static int silent; /* the Host does not even accept the session */
+
 static void run(void (*host)(peer *), const char *rpcs, int expected)
 {
     struct sockaddr_in a;
@@ -223,7 +284,7 @@ static void run(void (*host)(peer *), const char *rpcs, int expected)
     int listener = socket(AF_INET, SOCK_STREAM, 0);
     char port[8];
     char *args[] = {"node",    "--port", port, "--token",      "t",
-                    "--rpcs",  NULL,     "--timeout-ms", "3000",
+                    "--rpcs",  NULL,     "--timeout-ms", "1500",
                     "--quiet", NULL};
     char calls[8];
     int status = 0;
@@ -245,7 +306,11 @@ static void run(void (*host)(peer *), const char *rpcs, int expected)
         static peer p;
 
         alarm(20u); /* never outlive a broken test */
-        peer_open(&p, listener);
+        if (silent) {
+            p.fd = accept(listener, NULL, NULL);
+        } else {
+            peer_open(&p, listener);
+        }
         host(&p);
         close(p.fd);
         _exit(0);
@@ -261,7 +326,11 @@ int main(void)
 {
     run(host_calls_before_the_ack, "1", 0);
     run(host_calls_twice_at_once, "2", 0);
-    run(host_calls_too_often, "8", 0);
+    run(host_calls_too_often, "7", 0);
+    run(host_never_stops_calling, "1", 0);
+    run(host_calls_before_the_data_point, "7", 0);
     run(host_refuses_the_manifest, "1", 4);
+    silent = 1;
+    run(host_is_silent, "1", 3);
     return 0;
 }

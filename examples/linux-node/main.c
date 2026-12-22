@@ -58,6 +58,7 @@ typedef struct {
     int deliver_ready; /* nothing more is fed until it is answered */
     int answered;      /* calls answered so far */
     int goal;          /* ... and how many the main loop waits for */
+    int leaving;       /* has answered its calls: takes no more */
     int closing;       /* I have closed my direction */
     int failed;        /* the session cannot go on, whatever the driver says */
     uint16_t wait_id;  /* the PUBLISH being waited for */
@@ -447,8 +448,9 @@ static int answer_deliver(node *nd)
     int ok;
 
     nd->deliver_ready = 0;
-    if (nd->client.count == nd->client.capacity) {
-        /* no id left for a reply: refuse the call instead of losing it */
+    if (nd->leaving || nd->client.count + 1u >= nd->client.capacity) {
+        /* no id for a reply (one is kept for what the node itself publishes),
+         * or on the way out: refuse the call instead of losing it */
         return send_ack(nd, nd->cur.id, BORROWLINK_ACK_NO_CAPACITY);
     }
     /* a DELIVER must be acknowledged by its message_id */
@@ -475,6 +477,15 @@ static int answer_deliver(node *nd)
     nd->answered++;
     say(nd, "rpc answered ok=%d", ok);
     return 0;
+}
+
+/* Exit status of a wait that did not get what it waited for. */
+static int failure(const node *nd)
+{
+    if (nd->finished) {
+        return nd->end_error == BL_ERR_TIMEOUT ? 3 : 4;
+    }
+    return nd->failed ? 4 : 3;
 }
 
 /* Runs the session until `done`.  Whatever is being waited for, a call that
@@ -555,6 +566,7 @@ int main(int argc, char **argv)
     int port = 0;
     int rpcs = 1;
     int timeout_ms = 10000;
+    int handshake_ms;
     int i;
     uint8_t manifest[768];
     uint8_t payload[128];
@@ -621,6 +633,7 @@ int main(int argc, char **argv)
         xid = 1u;
     }
 
+    handshake_ms = timeout_ms > 0 && timeout_ms < 5000 ? timeout_ms : 5000;
     nd.fd = la_connect(host, port);
     if (nd.fd < 0) {
         fprintf(stderr, "node: cannot connect to %s:%d\n", host, port);
@@ -635,7 +648,7 @@ int main(int argc, char **argv)
     cfg.session.node_id = node_id;
     cfg.session.max_rx_payload = MY_MAX_RX;
     cfg.session.max_message_size = MAX_RPC_PAYLOAD + 64u;
-    cfg.session.handshake_timeout_ms = 5000u;
+    cfg.session.handshake_timeout_ms = (uint32_t)handshake_ms;
     cfg.tx_buf = nd.tx;
     cfg.tx_buf_size = sizeof(nd.tx);
     cfg.wire_buf = nd.wire;
@@ -658,10 +671,10 @@ int main(int argc, char **argv)
         rc = 4;
         goto out;
     }
-    if (wait_until(&nd, is_open, 5000) != 0) {
+    if (wait_until(&nd, is_open, handshake_ms + 1000) != 0) {
         fprintf(stderr, "node: handshake failed (finished=%d reason=0x%02x)\n",
                 nd.finished, (unsigned)nd.end_reason);
-        rc = nd.finished ? 4 : 3;
+        rc = failure(&nd);
         goto out;
     }
     say(&nd, "session open: hub=0x%016" PRIx64 " peer_max_rx=%u",
@@ -672,7 +685,7 @@ int main(int argc, char **argv)
     if (mlen == 0u ||
         publish_and_wait(&nd, TOPIC_MANIFEST, manifest, mlen, 5000) != 0) {
         fprintf(stderr, "node: manifest was not acknowledged\n");
-        rc = nd.finished || nd.failed ? 4 : 3;
+        rc = failure(&nd);
         goto out;
     }
     if (nd.ack_status != BORROWLINK_ACK_ACCEPTED) {
@@ -689,7 +702,7 @@ int main(int argc, char **argv)
         cbor_w_f64(&w, temp);
         if (publish_and_wait(&nd, TOPIC_TEMP_VALUE, payload, w.len, 5000) != 0) {
             fprintf(stderr, "node: data point was not acknowledged\n");
-            rc = nd.finished || nd.failed ? 4 : 3;
+            rc = failure(&nd);
             goto out;
         }
         if (nd.ack_status == BORROWLINK_ACK_ACCEPTED) {
@@ -706,15 +719,17 @@ int main(int argc, char **argv)
         if (wait_until(&nd, is_served, timeout_ms) != 0) {
             fprintf(stderr, "node: no RPC arrived (%d of %d)\n", nd.answered,
                     rpcs);
-            rc = nd.finished || nd.failed ? 4 : 3;
+            rc = failure(&nd);
             goto out;
         }
     }
 
-    /* the last replies may still be on their way to the Hub */
+    /* the last replies may still be on their way to the Hub; a Hub that keeps
+     * calling must not keep the node here */
+    nd.leaving = 1;
     if (wait_until(&nd, all_acked, 5000) != 0) {
         fprintf(stderr, "node: RPC reply was not acknowledged\n");
-        rc = nd.finished || nd.failed ? 4 : 3;
+        rc = failure(&nd);
         goto out;
     }
 
