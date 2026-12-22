@@ -18,7 +18,9 @@ it calls a `send` hook and is fed bytes. A new adapter normally reuses it unchan
    fine; the driver does not call it from an ISR). Non-zero makes the session end with a transport error.
 2. **Receive loop**: call `bl_driver_feed(d, bytes, n)` with whatever `recv()` returned (any fragmentation).
    `recv() == 0` -> `bl_driver_link_closed(d)`; `recv() < 0` or the socket event loop reports an error ->
-   `bl_driver_link_lost(d)`.
+   `bl_driver_link_lost(d)`. Report **every** end of the transport this way, also when your own code closes the socket and when no
+   session is open: it is what makes the next connection start on a record boundary. An error from `bl_driver_feed()` means the stream
+   lost its framing and nothing more can be read from it: close the socket and call `bl_driver_link_lost(d)`.
 3. **Start**: after the TCP/TLS connection is up, `bl_driver_start(d, xid, now_ms)`. `xid` must be non-zero and come
    from the platform RNG (`esp_random()`); `now_ms` from a monotonic clock (`esp_timer_get_time()/1000`).
 4. **Time**: call `bl_driver_tick(d, now_ms)` periodically (100 ms is plenty) if `handshake_timeout_ms` is set.
@@ -27,13 +29,14 @@ it calls a `send` hook and is fed bytes. A new adapter normally reuses it unchan
 6. **Buffers** (all static, caller-owned; sizes for `max_rx_payload = M`, `tx_buf_size = T`):
    `tx_buf` T bytes (>= 18; usable chunk is `min(peer_max_rx, T-3)`), `wire_buf` T+3, `rx_buf` M+3, and
    `uint16_t pending[N]` for the `bl_msg_client` (N = how many PUBLISH/SUBSCRIBE requests may wait for an ACK).
-   Struct sizes on x86-64: `bl_driver` 240 bytes, `bl_session` 96, `bl_binding_rx` 48, `bl_msg_parser` 20,
+   Struct sizes on x86-64: `bl_driver` 256 bytes, `bl_session` 96, `bl_binding_rx` 48, `bl_msg_parser` 20,
    `bl_msg_client` 32. Object code with `-Os`: wire 1.8 KB, session 2.6 KB, binding 1.2 KB, message 1.6 KB,
    driver 2.3 KB (x86-64, indicative only; not measured on Xtensa/RISC-V).
 7. **Threading**: the driver is not thread-safe. Give it one owner task; other tasks hand it work through a queue.
    `bl_driver_send()` may be called from that task between `feed` calls (the Linux node does exactly this).
 8. **Session end**: the `on_end` hook fires once per session with `SESSION_RESET`, `SET_LINK_IDLE` or `DISCONNECT`
-   (see `bl_action`). Reconnect, backoff and "try another Host" are product policy; the core never retries.
+   (see `bl_action`), and also, without an `on_open` before it, when the Host sends a HELLO on an idle link and the driver refuses it.
+   Start the next session after the hook has returned, not inside it. Reconnect, backoff and "try another Host" are product policy; the core never retries.
 9. **Transport security**: the stream binding has no bonding. EdgeWeave's token (first message, topic 0x0001) is only
    acceptable for a loopback Hub (see `docs/draft-3-proposal.md` 1.2). A real Wi-Fi node needs TLS under `send`/`recv`
    and a per-node credential; that is an adapter/product concern, not core.

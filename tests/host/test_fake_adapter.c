@@ -36,6 +36,13 @@ typedef struct {
     int fail_send_after; /* -1 = never */
     int sends;
     size_t sent_bytes;
+    /* what a test does from inside a hook */
+    void (*in_msg)(void *r, const bl_msg_event *ev);
+    void (*in_end)(void *r);
+    void (*in_data)(void *r);
+    uint8_t data_reason; /* what on_data answers */
+    int data_calls;
+    int hook_calls;
 } rig;
 
 static int rig_send(void *ctx, const uint8_t *bytes, size_t n)
@@ -79,6 +86,25 @@ static void rig_on_msg(void *ctx, const bl_msg_event *ev)
                    BL_OK);
         }
     }
+    if (r->in_msg != NULL) {
+        r->in_msg(r, ev);
+    }
+}
+
+static uint8_t rig_on_data(void *ctx, const uint8_t *data, size_t size,
+                           int end_message, int end_stream)
+{
+    rig *r = (rig *)ctx;
+
+    (void)data;
+    (void)size;
+    (void)end_message;
+    (void)end_stream;
+    r->data_calls++;
+    if (r->in_data != NULL) {
+        r->in_data(r);
+    }
+    return r->data_reason;
 }
 
 static void rig_on_status(void *ctx, const uint8_t *d, size_t n)
@@ -96,6 +122,9 @@ static void rig_on_end(void *ctx, const bl_action *a)
 
     r->ends++;
     r->last_end = *a;
+    if (r->in_end != NULL) {
+        r->in_end(r);
+    }
 }
 
 static void rig_init(rig *r, int keep, uint16_t host_max_rx, uint16_t my_max_rx)
@@ -556,6 +585,364 @@ static void test_driver_init_validation(void)
     assert(bl_driver_init(&r.drv, &c, &ops, &r) == BL_ERROR_ARGUMENT);
 }
 
+/* ------------------------------------------------ the link goes away */
+
+/* The adapter opened a new connection: the Host starts from nothing too. */
+static void reconnect(rig *r)
+{
+    uint16_t accept_max_rx = r->host.accept_max_rx;
+
+    fh_init(&r->host, accept_max_rx);
+    assert(bl_driver_start(&r->drv, 0x4343u, 900u) == BL_OK);
+    assert(r->host.frame_count == 1u);
+    assert(r->host.frames[0].opcode == BORROWLINK_OPCODE_HELLO);
+}
+
+static void open_again(rig *r)
+{
+    int before = r->opened;
+
+    reconnect(r);
+    pump(r, 64u);
+    assert(r->opened == before + 1);
+    assert(bl_driver_send(&r->drv, (const uint8_t *)"\x05\x00\x01\x00", 4u, 1,
+                          0) == BL_OK);
+    assert(r->host.protocol_errors == 0);
+}
+
+static void test_a_new_connection_starts_on_a_record_boundary(void)
+{
+    static const uint8_t part[] = {BL_CHANNEL_RELIABLE, 0x00, 0x08, 0x00, 0x01};
+    static const uint8_t broken[] = {0x07, 0x00, 0x08};
+    size_t cut;
+    rig r;
+
+    for (cut = 1u; cut <= sizeof(part); ++cut) {
+        /* the connection drops inside a record */
+        rig_init(&r, 1, 32u, 32u);
+        connect_and_open(&r, 8u);
+        assert(bl_driver_feed(&r.drv, part, cut) == BL_OK);
+        assert(bl_driver_link_lost(&r.drv) == BL_OK);
+        assert(r.ends == 1);
+        open_again(&r);
+
+        /* ... or is closed there */
+        rig_init(&r, 1, 32u, 32u);
+        connect_and_open(&r, 8u);
+        assert(bl_driver_feed(&r.drv, part, cut) == BL_OK);
+        assert(bl_driver_link_closed(&r.drv) == BL_OK);
+        assert(r.ends == 1);
+        open_again(&r);
+
+        /* ... or the session was over before those bytes came */
+        rig_init(&r, 1, 32u, 32u);
+        connect_and_open(&r, 8u);
+        assert(bl_driver_reset(&r.drv, BORROWLINK_RESET_BUSY) == BL_OK);
+        assert(bl_driver_feed(&r.drv, part, cut) == BL_OK);
+        assert(bl_driver_link_lost(&r.drv) == BL_OK);
+        assert(r.ends == 1);
+        open_again(&r);
+    }
+
+    /* a stream that lost its framing is dead until the link is gone */
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    assert(bl_driver_feed(&r.drv, broken, sizeof(broken)) ==
+           BL_ERROR_MALFORMED);
+    assert(r.ends == 1);
+    assert(bl_driver_feed(&r.drv, part, sizeof(part)) == BL_ERROR_STATE);
+    assert(bl_driver_link_lost(&r.drv) == BL_OK);
+    assert(r.ends == 1);
+    open_again(&r);
+}
+
+/* A session that ends on a kept link does not touch the record being read. */
+static void test_a_new_session_keeps_the_record_being_read(void)
+{
+    uint8_t buf[8];
+    size_t n;
+    rig r;
+
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    fh_send(&r.host, BL_CHANNEL_RELIABLE, BORROWLINK_OPCODE_DATA, NULL, 0u);
+    n = fh_take(&r.host, buf, 4u);
+    assert(bl_driver_feed(&r.drv, buf, n) == BL_OK);
+    assert(bl_driver_reset(&r.drv, BORROWLINK_RESET_BUSY) == BL_OK);
+    n = fh_take(&r.host, buf, sizeof(buf));
+    assert(bl_driver_feed(&r.drv, buf, n) == BL_OK); /* late frame: ignored */
+    assert(bl_driver_start(&r.drv, 0x4343u, 900u) == BL_OK);
+    pump(&r, 5u);
+    assert(r.opened == 2);
+}
+
+static void test_transport_closed_inside_a_record(void)
+{
+    static const uint8_t part[] = {BL_CHANNEL_RELIABLE, 0x00, 0x08, 0x00, 0x01};
+    size_t cut;
+
+    /* I said goodbye, then the Host's last frame arrived cut: something the
+     * Host sent is missing, so this is not the normal end. */
+    for (cut = 1u; cut <= sizeof(part); ++cut) {
+        rig r;
+
+        rig_init(&r, 0, 32u, 32u);
+        connect_and_open(&r, 8u);
+        assert(bl_driver_close(&r.drv) == BL_OK);
+        assert(bl_driver_feed(&r.drv, part, cut) == BL_OK);
+        assert(bl_driver_link_closed(&r.drv) == BL_OK);
+        assert(r.ends == 1 && r.last_end.type == BL_ACT_SESSION_RESET);
+        assert(r.last_end.error == BL_ERR_TRANSPORT);
+    }
+}
+
+static void lose_link_on_header(void *ctx, const bl_msg_event *ev)
+{
+    rig *r = (rig *)ctx;
+
+    r->hook_calls++;
+    if (ev->kind == BL_MSG_EV_HEADER) {
+        assert(bl_driver_link_lost(&r->drv) == BL_OK);
+    }
+}
+
+static void replace_link_on_header(void *ctx, const bl_msg_event *ev)
+{
+    rig *r = (rig *)ctx;
+
+    r->hook_calls++;
+    if (ev->kind == BL_MSG_EV_HEADER) {
+        assert(bl_driver_link_lost(&r->drv) == BL_OK);
+        reconnect(r);
+    }
+}
+
+static void replace_link_on_data(void *ctx)
+{
+    rig *r = (rig *)ctx;
+
+    assert(bl_driver_link_lost(&r->drv) == BL_OK);
+    reconnect(r);
+}
+
+static void test_link_lost_inside_a_hook(void)
+{
+    uint8_t buf[128];
+    size_t n;
+    rig r;
+
+    /* nothing more of the frame, nor of the bytes behind it, is delivered */
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    host_send_deliver(&r, 1u, 2u, (const uint8_t *)"abc", 3u, 32u);
+    host_send_deliver(&r, 2u, 2u, (const uint8_t *)"def", 3u, 32u);
+    n = fh_take(&r.host, buf, sizeof(buf));
+    r.in_msg = lose_link_on_header;
+    assert(bl_driver_feed(&r.drv, buf, n) == BL_OK);
+    assert(r.hook_calls == 1 && r.header_count == 1 && r.message_ends == 0);
+    assert(r.ends == 1 && r.last_end.error == BL_ERR_TRANSPORT);
+
+    /* the hook also starts on a new link: old bytes stay out of the new
+     * session, and the new session works */
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    host_send_deliver(&r, 1u, 2u, (const uint8_t *)"abc", 3u, 32u);
+    host_send_deliver(&r, 2u, 2u, (const uint8_t *)"def", 3u, 32u);
+    n = fh_take(&r.host, buf, sizeof(buf));
+    r.in_msg = replace_link_on_header;
+    assert(bl_driver_feed(&r.drv, buf, n) == BL_OK);
+    assert(r.hook_calls == 1 && r.ends == 1);
+    assert(r.host.frame_count == 1u); /* HELLO, and no RESET behind it */
+    r.in_msg = NULL;
+    pump(&r, 3u);
+    assert(r.opened == 2 && r.ends == 1);
+    host_send_deliver(&r, 3u, 2u, (const uint8_t *)"ghi", 3u, 4u);
+    pump(&r, 3u);
+    assert(r.message_ends == 1 && memcmp(r.payload, "ghi", 3u) == 0);
+    assert(r.host.protocol_errors == 0);
+
+    /* an on_data hook that refuses the payload of the old session */
+    rig_init(&r, 1, 32u, 32u);
+    r.drv.ops.on_data = rig_on_data;
+    connect_and_open(&r, 8u);
+    fh_send(&r.host, BL_CHANNEL_RELIABLE, BORROWLINK_OPCODE_DATA,
+            (const uint8_t *)"x", 1u);
+    n = fh_take(&r.host, buf, sizeof(buf));
+    r.in_data = replace_link_on_data;
+    r.data_reason = BORROWLINK_RESET_LIMIT_EXCEEDED;
+    assert(bl_driver_feed(&r.drv, buf, n) == BL_OK);
+    assert(r.data_calls == 1 && r.ends == 1);
+    assert(r.host.frame_count == 1u);
+    pump(&r, 3u);
+    assert(r.opened == 2 && r.ends == 1);
+}
+
+static int send_replaces_the_link(void *ctx, const uint8_t *bytes, size_t n)
+{
+    rig *r = (rig *)ctx;
+
+    (void)bytes;
+    (void)n;
+    r->hook_calls++;
+    r->drv.ops.send = rig_send;
+    assert(bl_driver_link_lost(&r->drv) == BL_OK);
+    reconnect(r);
+    pump(r, 64u);
+    assert(r->opened == 2);
+    return 1;
+}
+
+/* The rest of a message must not go out as the start of one in a new session. */
+static void test_link_replaced_inside_a_send(void)
+{
+    static const uint8_t message[60] = {0x03, 0x00, 0x01, 0x00, 0x01};
+    rig r;
+
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    r.drv.ops.send = send_replaces_the_link;
+    assert(bl_driver_send(&r.drv, message, sizeof(message), 1, 0) ==
+           BL_ERROR_STATE);
+    assert(r.hook_calls == 1 && r.ends == 1);
+    assert(r.host.frame_count == 1u); /* the new HELLO, nothing else */
+    assert(r.drv.session.phase == BL_PHASE_ACTIVE);
+}
+
+/* ------------------------------------------------ how a session ends */
+
+static void test_a_broken_last_message_is_reported(void)
+{
+    static const uint8_t bad[] = {0x7f, 0x00, 0x00};
+    size_t frames;
+    int keep;
+    rig r;
+
+    for (keep = 0; keep <= 1; ++keep) {
+        /* an unknown command in the Host's last frame: both directions are
+         * closed, so nothing goes out, but the app must not see a clean end */
+        rig_init(&r, keep, 32u, 32u);
+        connect_and_open(&r, 8u);
+        assert(bl_driver_close(&r.drv) == BL_OK);
+        frames = r.host.frame_count;
+        fh_send(&r.host, BL_CHANNEL_RELIABLE,
+                BORROWLINK_OPCODE_DATA_END_MESSAGE_STREAM, bad, sizeof(bad));
+        pump(&r, 8u);
+        assert(r.ends == 1 && r.last_end.type == BL_ACT_SESSION_RESET);
+        assert(r.last_end.reset_reason == BORROWLINK_RESET_PROTOCOL_ERROR);
+        assert(r.last_end.error == BL_ERR_PROTOCOL && r.last_end.local == 1u);
+        assert(r.drv.end_type == BL_ACT_SESSION_RESET);
+        assert(r.drv.end_reset_reason == BORROWLINK_RESET_PROTOCOL_ERROR);
+        assert(r.host.frame_count == frames);
+
+        /* the Host's stream ends inside a message */
+        rig_init(&r, keep, 32u, 32u);
+        connect_and_open(&r, 8u);
+        assert(bl_driver_close(&r.drv) == BL_OK);
+        frames = r.host.frame_count;
+        fh_send(&r.host, BL_CHANNEL_RELIABLE, BORROWLINK_OPCODE_DATA_END_STREAM,
+                (const uint8_t *)"\x03\x00", 2u);
+        pump(&r, 8u);
+        assert(r.ends == 1 && r.last_end.type == BL_ACT_SESSION_RESET);
+        assert(r.last_end.reset_reason == BORROWLINK_RESET_PROTOCOL_ERROR);
+        assert(r.host.frame_count == frames);
+
+        /* the next session does not inherit any of it */
+        r.host.frame_count = 0u;
+        assert(bl_driver_start(&r.drv, 0x4343u, 900u) == BL_OK);
+        pump(&r, 8u);
+        assert(r.opened == 2 && r.ends == 1);
+
+        /* a profile with its own parser keeps its documented normal end */
+        rig_init(&r, keep, 32u, 32u);
+        r.drv.ops.on_data = rig_on_data;
+        r.data_reason = BORROWLINK_RESET_LIMIT_EXCEEDED;
+        connect_and_open(&r, 8u);
+        assert(bl_driver_close(&r.drv) == BL_OK);
+        fh_send(&r.host, BL_CHANNEL_RELIABLE,
+                BORROWLINK_OPCODE_DATA_END_MESSAGE_STREAM, bad, sizeof(bad));
+        pump(&r, 8u);
+        assert(r.ends == 1);
+        assert(r.last_end.type ==
+               (keep ? BL_ACT_SET_LINK_IDLE : BL_ACT_DISCONNECT));
+    }
+}
+
+static void start_in_end(void *ctx)
+{
+    rig *r = (rig *)ctx;
+
+    r->hook_calls++;
+    assert(bl_driver_start(&r->drv, 0x4343u, 900u) == BL_ERROR_BUSY);
+}
+
+static void test_start_inside_on_end_is_refused(void)
+{
+    rig r;
+
+    rig_init(&r, 1, 32u, 32u);
+    connect_and_open(&r, 8u);
+    r.in_end = start_in_end;
+    assert(bl_driver_reset(&r.drv, BORROWLINK_RESET_BUSY) == BL_OK);
+    assert(r.hook_calls == 1 && r.ends == 1);
+    assert(r.drv.finished == 1u); /* the refused start changed nothing */
+    assert(bl_driver_start(&r.drv, 0u, 900u) == BL_ERROR_ARGUMENT);
+    assert(r.drv.finished == 1u);
+    r.in_end = NULL;
+    assert(bl_driver_start(&r.drv, 0x4343u, 900u) == BL_OK);
+    assert(r.drv.finished == 0u);
+}
+
+/* ------------------------------------------------ the largest record */
+
+static size_t big_sent;
+static size_t big_records;
+
+static int big_send(void *ctx, const uint8_t *bytes, size_t n)
+{
+    size_t frame = ((size_t)bytes[1] << 8) | bytes[2];
+
+    (void)ctx;
+    assert(n == frame + BORROWLINK_BINDING_HEADER_SIZE);
+    big_records++;
+    big_sent += frame - BORROWLINK_FRAME_HEADER_SIZE;
+    return 0;
+}
+
+static void test_a_tx_buffer_larger_than_a_record(void)
+{
+    static uint8_t tx[70000];
+    static uint8_t wire[70003];
+    static uint8_t data[70000];
+    rig r;
+    bl_driver_config c;
+    bl_driver_ops ops;
+
+    rig_init(&r, 1, 0xffffu, 32u);
+    memset(&c, 0, sizeof(c));
+    memset(&ops, 0, sizeof(ops));
+    ops.send = rig_send;
+    ops.on_open = rig_on_open;
+    ops.on_end = rig_on_end;
+    c.session.role = BL_ROLE_INITIATOR;
+    c.session.profile = BORROWLINK_PROFILE_MESSAGE;
+    c.session.node_id = NODE_ID;
+    c.session.max_rx_payload = 32u;
+    c.tx_buf = tx;
+    c.tx_buf_size = sizeof(tx);
+    c.wire_buf = wire;
+    c.wire_buf_size = sizeof(wire);
+    c.rx_buf = r.rx;
+    c.rx_buf_size = sizeof(r.rx);
+    assert(bl_driver_init(&r.drv, &c, &ops, &r) == BL_OK);
+    connect_and_open(&r, 8u);
+    r.drv.ops.send = big_send;
+    big_sent = 0u;
+    big_records = 0u;
+    assert(bl_driver_send(&r.drv, data, sizeof(data), 1, 0) == BL_OK);
+    assert(r.ends == 0);
+    assert(big_sent == sizeof(data) && big_records == 2u);
+}
+
 int main(void)
 {
     test_happy_path_all_fragmentations();
@@ -568,5 +955,13 @@ int main(void)
     test_transport_failures();
     test_local_reset();
     test_driver_init_validation();
+    test_a_new_connection_starts_on_a_record_boundary();
+    test_a_new_session_keeps_the_record_being_read();
+    test_transport_closed_inside_a_record();
+    test_link_lost_inside_a_hook();
+    test_link_replaced_inside_a_send();
+    test_a_broken_last_message_is_reported();
+    test_start_inside_on_end_is_refused();
+    test_a_tx_buffer_larger_than_a_record();
     return 0;
 }
