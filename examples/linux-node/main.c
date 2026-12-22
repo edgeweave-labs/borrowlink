@@ -483,7 +483,8 @@ static int answer_deliver(node *nd)
 static int failure(const node *nd)
 {
     if (nd->finished) {
-        return nd->end_error == BL_ERR_TIMEOUT ? 3 : 4;
+        /* a timeout of ours; one in the Host's RESET is a failure */
+        return nd->end_error == BL_ERR_TIMEOUT && nd->end_reason == 0u ? 3 : 4;
     }
     return nd->failed ? 4 : 3;
 }
@@ -671,7 +672,7 @@ int main(int argc, char **argv)
         rc = 4;
         goto out;
     }
-    if (wait_until(&nd, is_open, handshake_ms + 1000) != 0) {
+    if (wait_until(&nd, is_open, handshake_ms) != 0) {
         fprintf(stderr, "node: handshake failed (finished=%d reason=0x%02x)\n",
                 nd.finished, (unsigned)nd.end_reason);
         rc = failure(&nd);

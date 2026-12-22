@@ -277,6 +277,18 @@ static void host_refuses_the_manifest(peer *p)
 
 static int silent; /* the Host does not even accept the session */
 
+/* The Host ends the session with a reason that names a timeout of its own. */
+static void host_resets_with_a_timeout(peer *p)
+{
+    const uint8_t reason = BORROWLINK_RESET_UPSTREAM_TIMEOUT;
+    uint8_t buf[64];
+
+    until_messages(p, 1u);
+    fh_send(&p->h, BL_CHANNEL_CONTROL, BORROWLINK_OPCODE_RESET, &reason, 1u);
+    flush(p);
+    assert(recv(p->fd, buf, sizeof(buf), 0) == 0);
+}
+
 static void run(void (*host)(peer *), const char *rpcs, int expected)
 {
     struct sockaddr_in a;
@@ -330,6 +342,7 @@ int main(void)
     run(host_never_stops_calling, "1", 0);
     run(host_calls_before_the_data_point, "7", 0);
     run(host_refuses_the_manifest, "1", 4);
+    run(host_resets_with_a_timeout, "1", 4);
     silent = 1;
     run(host_is_silent, "1", 3);
     return 0;
