@@ -3,7 +3,7 @@
 # Python side, start a Hub from it and run the C node against it.
 #
 #   tests/interop/run.sh            # everything
-#   EDGEWEAVE_REPO=/path tests/interop/run.sh
+#   EDGEWEAVE_REPO=/path ...        # the EdgeWeave checkout (default: ../edgeweave next to this one)
 #   EDGEWEAVE_SDK=/path ...         # the SDK the Python side uses (default: the one in that checkout)
 #   EDGEWEAVE_REF=<rev> ...         # which EdgeWeave commit to test against
 #
@@ -12,7 +12,7 @@
 set -eu
 
 here="$(cd "$(dirname "$0")/../.." && pwd)"
-repo="${EDGEWEAVE_REPO:-$HOME/Projects/edgeweave}"
+repo="${EDGEWEAVE_REPO:-$here/../edgeweave}"
 ref="${EDGEWEAVE_REF:-HEAD}"
 work="$(mktemp -d "${TMPDIR:-/var/tmp}/borrowlink-interop.XXXXXX")"
 trap 'rm -rf "$work"' EXIT HUP INT TERM

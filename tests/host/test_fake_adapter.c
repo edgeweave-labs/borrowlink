@@ -340,7 +340,7 @@ static void test_host_closes_the_transport_instead_of_end_stream(void)
     rig r;
 
     /* EdgeWeave's Hub answers our DATA_END_STREAM by closing the TCP
-     * connection (docs/stream-binding.md: "or the TCP connection is
+     * connection (docs/draft-3-proposal.md 1.3: "or the TCP connection is
      * closed"). That counts as the Host's end of stream. */
     rig_init(&r, 0, 32u, 32u);
     connect_and_open(&r, 7u);

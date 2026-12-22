@@ -12,7 +12,7 @@ Everything platform-neutral that sits between the core and an adapter is in `ada
 (stream binding + session reducer + Message parser + executing the reducer's actions). It performs no I/O either:
 it calls a `send` hook and is fed bytes. A new adapter normally reuses it unchanged.
 
-## What the ESP-IDF stream adapter (P3) has to supply
+## What an ESP-IDF stream adapter has to supply
 
 1. **`bl_driver_ops.send(ctx, bytes, n)`** returns 0 on success. Write the bytes to the lwIP/TLS socket (blocking is
    fine; the driver does not call it from an ISR). Non-zero makes the session end with a transport error.
@@ -42,7 +42,7 @@ it calls a `send` hook and is fed bytes. A new adapter normally reuses it unchan
 
 The manifest, data points and RPC payloads are EdgeWeave's CBOR, not BorrowLink. `examples/linux-node/cbor_min.c`
 is a ~200-line subset (unsigned ints, text, bool, float64, array/map headers, a skipping reader) that is fine to lift
-into firmware; EdgeWeave's `contract/gen.py` is meant to generate the real encoders for P3.
+into firmware; the EdgeWeave SDK generates its own encoders from its capability contract.
 
 ## The HTTP profile on top of the driver
 

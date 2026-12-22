@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 /*
  * borrowlink-linux-node: the reference node for the Linux adapter, and the C
- * end of the EdgeWeave interop test.  It is also the shape of the P3 firmware
+ * end of the EdgeWeave interop test.  It is also the shape of a firmware
  * main loop, with the socket and clock swapped for ESP-IDF ones.
  *
  * It connects to an EdgeWeave Hub over the BorrowLink stream binding and:

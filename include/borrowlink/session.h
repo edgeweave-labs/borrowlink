@@ -23,7 +23,7 @@
  *     is answered with BL_OK and a RESET frame action.
  *   - State, tx buffer, time and limits all belong to the caller.
  *
- * P2 scope: initiator role, RELIABLE delivery.  The responder role and
+ * Implemented so far: initiator role, RELIABLE delivery.  The responder role and
  * REALTIME delivery are reserved: bl_session_init() refuses them.
  */
 
@@ -47,7 +47,7 @@ typedef enum {
 typedef struct {
     uint8_t role;             /* bl_role */
     uint8_t profile;          /* BORROWLINK_PROFILE_* (not PRESENCE) */
-    uint8_t delivery;         /* requested; P2 supports RELIABLE only */
+    uint8_t delivery;         /* requested; only RELIABLE is implemented */
     uint8_t keep_connected;   /* beacon KEEP_CONNECTED: go to link idle when done */
     uint64_t node_id;         /* my non-zero node_id */
     uint64_t expected_peer_node_id; /* 0 = accept any; else ACCEPT must match (5.2) */

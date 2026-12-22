@@ -407,7 +407,7 @@ static void test_handshake_frame_errors(void)
     assert(do_rx(&f, BL_CHANNEL_RELIABLE, fr, n) == BL_OK);
     expect_local_reset(&f, BORROWLINK_RESET_PROTOCOL_ERROR, BL_ERR_PROTOCOL, 1u);
 
-    /* the realtime characteristic is not usable in P2 */
+    /* the realtime characteristic is not implemented yet */
     fx_init(&f);
     assert(do_start(&f, XID, 0u) == BL_OK);
     done_quiet(&f);
