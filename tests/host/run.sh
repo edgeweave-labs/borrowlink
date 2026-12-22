@@ -36,7 +36,9 @@ build_core() { # $1 = extra flags, $2 = output dir
 echo "== plain build (C11 -pedantic -Wconversion -Wshadow)"
 plain="$borrowlink_test_dir/plain"
 mkdir -p "$plain"
-build_core "" "$plain"
+# The purity check reads the undefined symbols of these objects. Distributions
+# that turn the stack protector on by default would add __stack_chk_fail.
+build_core "-fno-stack-protector" "$plain"
 objs="$plain/wire.o $plain/session.o $plain/binding.o $plain/message.o \
 $plain/http.o $plain/bl_driver.o $plain/bl_http_client.o"
 
