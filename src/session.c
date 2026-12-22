@@ -456,22 +456,40 @@ static bl_result bl_on_action_failed(bl_session *s, bl_action *action)
 
     s->outstanding = BL_ACT_NONE;
     s->pending_kind = BL_PENDING_NONE;
-    if (failed == BL_ACT_SESSION_RESET || failed == BL_ACT_DISCONNECT) {
-        return BL_OK; /* nothing left to tell the caller */
+    if (failed == BL_ACT_SESSION_RESET || failed == BL_ACT_DISCONNECT ||
+        failed == BL_ACT_SET_LINK_IDLE) {
+        return BL_OK; /* reports of an end: nothing left to tell the caller */
     }
     bl_end_session(s, 0u, BL_ERR_TRANSPORT);
     bl_session_reset_action(s, action, 0u, 1, BL_ERR_TRANSPORT);
     return BL_OK;
 }
 
-static bl_result bl_on_link_lost(bl_session *s, bl_action *action)
+/* The link is gone (`closed`: the peer closed it in an orderly way).  A
+ * session whose last frame is still with the caller is already IDLE, but its
+ * end has not been reported: pending_kind says which report is owed. */
+static bl_result bl_on_link_gone(bl_session *s, bl_action *action, int closed)
 {
-    int was_active = s->phase != BL_PHASE_IDLE;
+    uint8_t in_flight = s->outstanding;
+    uint8_t owed = s->pending_kind;
 
     s->outstanding = BL_ACT_NONE;
     s->pending_kind = BL_PENDING_NONE;
-    if (!was_active) {
-        return BL_OK;
+    if (s->phase == BL_PHASE_IDLE) {
+        if (owed == BL_PENDING_NONE) {
+            return BL_OK;
+        }
+        if (owed == BL_PENDING_RESET_LOCAL) {
+            bl_session_reset_action(s, action, s->pending_reason, 1,
+                                    (bl_error_class)s->pending_error);
+            return BL_OK;
+        }
+        if (closed || in_flight != BL_ACT_SEND_FRAME) {
+            /* Complete, and there is no link left to set idle. */
+            bl_set_action(s, action, BL_ACT_DISCONNECT);
+            return BL_OK;
+        }
+        /* My last frame may never have left. */
     }
     bl_end_session(s, 0u, BL_ERR_TRANSPORT);
     bl_session_reset_action(s, action, 0u, 0, BL_ERR_TRANSPORT);
@@ -491,7 +509,7 @@ static bl_result bl_on_link_closed(bl_session *s, bl_action *action)
         bl_set_action(s, action, BL_ACT_DISCONNECT);
         return BL_OK;
     }
-    return bl_on_link_lost(s, action);
+    return bl_on_link_gone(s, action, 1);
 }
 
 static bl_result bl_on_tick(bl_session *s, const bl_event *ev,
@@ -524,7 +542,7 @@ bl_result bl_session_step(bl_session *state,
                    ? bl_on_action_done(state, action)
                    : bl_on_action_failed(state, action);
     case BL_EV_LINK_LOST:
-        return bl_on_link_lost(state, action);
+        return bl_on_link_gone(state, action, 0);
     case BL_EV_LINK_CLOSED:
         return bl_on_link_closed(state, action);
     case BL_EV_START:

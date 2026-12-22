@@ -95,9 +95,12 @@ typedef enum {
     BL_EV_LINK_CLOSED    /* the peer closed the transport in an orderly way;
                           * only meaningful for byte-stream bindings, where
                           * it ends the peer's direction implicitly.  If I
-                          * had already sent DATA_END_STREAM the session
-                          * completes normally, otherwise it is a transport
-                          * failure. */
+                          * had already sent DATA_END_STREAM and no message of
+                          * the peer is open, the session completes normally,
+                          * otherwise it is a transport failure.
+                          * LINK_LOST and LINK_CLOSED are allowed at any time,
+                          * also instead of ACTION_DONE/FAILED: a session whose
+                          * end is not reported yet is reported now. */
 } bl_event_type;
 
 typedef struct {
@@ -131,7 +134,9 @@ typedef struct {
     uint8_t end_stream;    /* DELIVER_DATA */
     uint8_t msg_truncated; /* DELIVER_DATA: end_stream while a message is open */
     uint8_t reset_reason;  /* SEND_FRAME RESET / SESSION_RESET; 0 = none */
-    uint8_t local;         /* SESSION_RESET: 1 = our decision, 0 = peer's RESET */
+    uint8_t local;         /* SESSION_RESET: 1 = our side (our decision, a failed
+                            * send, a timeout), 0 = the peer's RESET, or the link
+                            * went (reset_reason 0, error TRANSPORT) */
     uint8_t error;         /* bl_error_class */
     uint8_t delivery;      /* SESSION_OPEN */
     uint16_t peer_max_rx;  /* SESSION_OPEN */

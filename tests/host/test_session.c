@@ -1123,6 +1123,96 @@ static void test_link_closed(void)
     assert(f.a.type == BL_ACT_NONE);
 }
 
+/* The last frame of a session is in the caller's hands (not yet DONE) when the
+ * link goes: the session still ends in exactly one report. */
+static void both_ended(fx *f, int local_first, int keep)
+{
+    uint8_t fr[64];
+    size_t n = data_frame(fr, 1u, BORROWLINK_OPCODE_DATA_END_STREAM, NULL, 0u);
+
+    fx_init(f);
+    f->s.cfg.keep_connected = (uint8_t)keep;
+    open_session(f, 64u);
+    if (local_first) {
+        assert(do_tx(f, NULL, 0u, 0, 1) == BL_OK);
+        done_quiet(f);
+        assert(do_rx(f, BL_CHANNEL_RELIABLE, fr, n) == BL_OK);
+        assert(f->a.type == BL_ACT_DELIVER_DATA);
+    } else {
+        assert(do_rx(f, BL_CHANNEL_RELIABLE, fr, n) == BL_OK);
+        done_quiet(f);
+        assert(do_tx(f, NULL, 0u, 0, 1) == BL_OK);
+        assert(f->a.type == BL_ACT_SEND_FRAME);
+    }
+    assert(f->s.phase == BL_PHASE_IDLE);
+}
+
+static void test_link_gone_during_the_last_action(void)
+{
+    static const bl_event_type gone[] = {BL_EV_LINK_LOST, BL_EV_LINK_CLOSED};
+    uint8_t fr[64];
+    size_t i;
+    int keep;
+    fx f;
+    size_t n;
+
+    for (keep = 0; keep <= 1; ++keep) {
+        for (i = 0u; i < 2u; ++i) {
+            /* everything of the peer is here: complete, but no idle link */
+            both_ended(&f, 1, keep);
+            assert(do_simple(&f, gone[i]) == BL_OK);
+            assert(f.a.type == BL_ACT_DISCONNECT && f.a.error == BL_ERR_NONE);
+            assert(f.s.last_error == BL_ERR_NONE);
+            done_quiet(&f);
+            assert(do_simple(&f, gone[i]) == BL_OK);
+            assert(f.a.type == BL_ACT_NONE);
+        }
+        /* my last frame may never have left */
+        both_ended(&f, 0, keep);
+        assert(do_simple(&f, BL_EV_LINK_LOST) == BL_OK);
+        assert(f.a.type == BL_ACT_SESSION_RESET && f.a.local == 0u);
+        assert(f.a.error == BL_ERR_TRANSPORT && f.a.reset_reason == 0u);
+        assert(f.s.last_error == BL_ERR_TRANSPORT);
+        done_quiet(&f);
+        /* the peer had it all and closed: as for any END_STREAM in flight */
+        both_ended(&f, 0, keep);
+        assert(do_simple(&f, BL_EV_LINK_CLOSED) == BL_OK);
+        assert(f.a.type == BL_ACT_DISCONNECT && f.a.error == BL_ERR_NONE);
+        done_quiet(&f);
+    }
+
+    /* my RESET is in flight: the reason I had for it is what is reported */
+    for (i = 0u; i < 2u; ++i) {
+        fx_init(&f);
+        open_session(&f, 64u);
+        n = data_frame(fr, 7u, BORROWLINK_OPCODE_DATA, NULL, 0u);
+        assert(do_rx(&f, BL_CHANNEL_RELIABLE, fr, n) == BL_OK);
+        assert(f.a.opcode == BORROWLINK_OPCODE_RESET);
+        assert(do_simple(&f, gone[i]) == BL_OK);
+        assert(f.a.type == BL_ACT_SESSION_RESET && f.a.local == 1u);
+        assert(f.a.reset_reason == BORROWLINK_RESET_PROTOCOL_ERROR);
+        assert(f.a.error == BL_ERR_PROTOCOL);
+        done_quiet(&f);
+        assert(do_simple(&f, gone[i]) == BL_OK);
+        assert(f.a.type == BL_ACT_NONE);
+    }
+}
+
+/* The session completed; that the link could not be set idle is not news about
+ * the session. */
+static void test_a_failed_link_idle_is_not_a_reset(void)
+{
+    fx f;
+
+    both_ended(&f, 1, 1);
+    assert(do_simple(&f, BL_EV_ACTION_DONE) == BL_OK);
+    assert(f.a.type == BL_ACT_SET_LINK_IDLE);
+    assert(do_simple(&f, BL_EV_ACTION_FAILED) == BL_OK);
+    assert(f.a.type == BL_ACT_NONE);
+    assert(f.s.last_error == BL_ERR_NONE);
+    assert(do_start(&f, XID, 0u) == BL_OK);
+}
+
 static void test_idle_behaviour(void)
 {
     uint8_t fr[64];
@@ -1397,6 +1487,8 @@ int main(void)
     test_local_reset();
     test_action_failed_and_link_lost();
     test_link_closed();
+    test_link_gone_during_the_last_action();
+    test_a_failed_link_idle_is_not_a_reset();
     test_idle_behaviour();
     test_argument_errors();
     test_reset_error_classes();
